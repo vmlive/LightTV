@@ -199,7 +199,7 @@ final class Epg {
             if ("channel".equals(parser.getName())) {
                 String id = parser.getAttributeValue(null, "id");
                 if (id != null) {
-                    while (parser.next() != XmlPullParser.END_DOCUMENT && parser.getDepth() >= 3) {
+                    while (nextInsideEntry(parser)) {
                         if (parser.getEventType() == XmlPullParser.START_TAG && parser.getDepth() == 3
                                 && "display-name".equals(parser.getName())) {
                             String label = parser.nextText();
@@ -225,7 +225,7 @@ final class Epg {
                 long end = readTime(time, parser.getAttributeValue(null, "stop"));
                 if (start <= 0) continue;
                 String title = null;
-                while (parser.next() != XmlPullParser.END_DOCUMENT && parser.getDepth() >= 3) {
+                while (nextInsideEntry(parser)) {
                     if (title == null && parser.getEventType() == XmlPullParser.START_TAG
                             && parser.getDepth() == 3 && "title".equals(parser.getName())) {
                         title = parser.nextText().trim();
@@ -258,6 +258,13 @@ final class Epg {
             guide.addAlias(alias, id);
         }
         return guide;
+    }
+
+    private static boolean nextInsideEntry(XmlPullParser parser)
+            throws XmlPullParserException, IOException {
+        int event = parser.next();
+        return event != XmlPullParser.END_DOCUMENT
+                && !(event == XmlPullParser.END_TAG && parser.getDepth() == 2);
     }
 
     private static long readTime(SimpleDateFormat format, String value) {

@@ -147,6 +147,21 @@ public final class EpgTest {
         assertEquals("赛事直播", result.forChannel(list.channels.get(0)).get(0).title);
     }
 
+    @Test
+    public void readsIndentedXmltvChannelNamesAndProgrammeTitles() throws Exception {
+        Playlist list = playlist("#EXTM3U\n#EXTINF:-1 tvg-id=\"18\",CCTV-5+高清\n/plus.ts\n");
+        String xml = "<tv>\n"
+                + "  <channel id='other-number'>\n"
+                + "    <display-name lang='zh'>CCTV-5+高清</display-name>\n"
+                + "  </channel>\n"
+                + "  <programme channel='other-number' start='20261128113000 +0800' stop='20261128133000 +0800'>\n"
+                + "    <title lang='zh'>赛事直播</title>\n"
+                + "  </programme>\n"
+                + "</tv>";
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), list.channels);
+        assertEquals("赛事直播", guide.forChannel(list.channels.get(0)).get(0).title);
+    }
+
     private static Playlist playlist(String input) throws Exception {
         return Playlist.parse(new StringReader(input), LIST, LIST);
     }
