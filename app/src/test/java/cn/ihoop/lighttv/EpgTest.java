@@ -34,18 +34,20 @@ public final class EpgTest {
         try (GZIPOutputStream zipped = new GZIPOutputStream(data)) {
             zipped.write(xml.getBytes(StandardCharsets.UTF_8));
         }
-        Epg guide = Epg.parse(new ByteArrayInputStream(data.toByteArray()), NOON);
         Playlist playlist = playlist("#EXTM3U x-tvg-url=\"epg.xml.gz\"\n"
                 + "#EXTINF:-1 tvg-id=\"news\",有 ID 的频道\n/news.ts\n"
                 + "#EXTINF:-1 tvg-name=\"新闻频道\",名称匹配\n/alias.ts\n"
                 + "#EXTINF:-1,新闻频道\n/title.ts\n"
                 + "#EXTINF:-1,无节目频道\n/empty.ts\n");
+        Epg guide = Epg.parse(new ByteArrayInputStream(data.toByteArray()), playlist.channels);
         assertEquals("http://tv.example:5140/epg.xml.gz?r2h-token=test", playlist.guideUrls.get(0).toString());
         List<Epg.Programme> entries = guide.forChannel(playlist.channels.get(0));
-        assertEquals(2, entries.size());
-        assertEquals("新闻 & 直播", entries.get(0).title);
-        assertTrue(entries.get(0).isOnAir(NOON));
-        assertFalse(entries.get(1).isOnAir(NOON));
+        assertEquals(3, entries.size());
+        assertEquals("过期节目", entries.get(0).title);
+        assertEquals(NOON, guide.timelineAnchor(playlist.channels, NOON));
+        assertEquals("新闻 & 直播", entries.get(1).title);
+        assertTrue(entries.get(1).isOnAir(NOON));
+        assertFalse(entries.get(2).isOnAir(NOON));
         assertEquals(entries, guide.forChannel(playlist.channels.get(1)));
         assertEquals(entries, guide.forChannel(playlist.channels.get(2)));
         assertTrue(guide.forChannel(playlist.channels.get(3)).isEmpty());
@@ -58,7 +60,7 @@ public final class EpgTest {
         assertEquals("https://guide.example/guide.xml", playlist.guideUrls.get(0).toString());
         String xml = "<tv><programme channel='news' start='202611280345' stop='202611280500'>"
                 + "<title>新闻</title></programme></tv>";
-        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), NOON);
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), playlist.channels);
         assertTrue(guide.forChannel(playlist.channels.get(0)).get(0).isOnAir(NOON));
     }
 
@@ -76,12 +78,25 @@ public final class EpgTest {
                 + "<title>比赛</title></programme>"
                 + "<programme channel='CCTV5+' start='20261128034500Z' stop='20261128050000Z'>"
                 + "<title>体育赛事</title></programme></tv>";
-        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), NOON);
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), playlist.channels);
         List<Epg.Programme> normal = guide.forChannel(playlist.channels.get(0));
         assertEquals(2, normal.size());
         assertTrue(normal.get(0).isOnAir(NOON));
         assertEquals(normal.get(1).start, normal.get(0).end);
         assertEquals("体育赛事", guide.forChannel(playlist.channels.get(1)).get(0).title);
+    }
+
+    @Test
+    public void keepsNearestDateWhenServerGuideHasNoProgrammeToday() throws Exception {
+        Playlist playlist = playlist("#EXTM3U\n#EXTINF:-1,CCTV-5 体育高清\n/sports.ts\n");
+        String xml = "<tv><programme channel='cctv5.cn' start='2026-11-27T11:30:00.000+08:00'"
+                + " stop='2026-11-27T12:30:00+08:00'><title>体育</title></programme></tv>";
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), playlist.channels);
+        Epg.Programme programme = guide.forChannel(playlist.channels.get(0)).get(0);
+        long anchor = guide.timelineAnchor(playlist.channels, NOON);
+        assertEquals(NOON - 24 * 60 * 60 * 1000L, anchor);
+        assertTrue(programme.isOnAir(anchor));
+        assertFalse(programme.isOnAir(NOON));
     }
 
     private static Playlist playlist(String input) throws Exception {

@@ -15,7 +15,6 @@ import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -52,7 +51,11 @@ public final class PlayerActivity extends Activity {
     private static final long GUIDE_REFRESH_MS = 30 * 60 * 1000;
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
-    private final ExecutorService guideLoader = Executors.newSingleThreadExecutor();
+    private final ExecutorService guideLoader = Executors.newSingleThreadExecutor(task ->
+            new Thread(() -> {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            }, "LightTV-EPG"));
     private final Handler main = new Handler(Looper.getMainLooper());
     private List<Playlist.Channel> channels = Collections.emptyList();
     private URI playlistUri;
@@ -60,7 +63,8 @@ public final class PlayerActivity extends Activity {
     private Future<?> playlistTask;
     private Future<?> guideTask;
     private int requestId;
-    private long guideRequestedAt = -GUIDE_REFRESH_MS;
+    private int guideRun;
+    private final Runnable guideRefresh = this::refreshGuide;
     private AlertDialog pairingDialog;
     private PairingServer pairingServer;
     private TextView pairingStatus;
@@ -72,8 +76,6 @@ public final class PlayerActivity extends Activity {
     private ChannelMenu menu;
     private TextView status;
     private LivePlayback playback;
-    private int visibleChannel;
-    private int visibleSource;
     private boolean loading;
     private int channelIndex;
     private int sourceIndex;
@@ -117,11 +119,9 @@ public final class PlayerActivity extends Activity {
         playback = new LivePlayback(video, new LivePlayback.Events() {
             @Override
             public void visible() {
-                visibleChannel = channelIndex;
-                visibleSource = sourceIndex;
                 status.setVisibility(View.GONE);
                 getPreferences(MODE_PRIVATE).edit()
-                        .putString("channel", channels.get(visibleChannel).key).apply();
+                        .putString("channel", channels.get(channelIndex).key).apply();
             }
 
             @Override
@@ -131,12 +131,14 @@ public final class PlayerActivity extends Activity {
         });
         if (!channels.isEmpty()) playSelectedSource();
         else if (!loading) loadChannels(playlistUri, false);
+        refreshGuide();
     }
 
     @Override
     protected void onStop() {
         if (pairingDialog != null) pairingDialog.dismiss();
         closeMenu();
+        cancelGuide();
         playback.release();
         playback = null;
         super.onStop();
@@ -153,7 +155,7 @@ public final class PlayerActivity extends Activity {
         if (playlistTask != null) playlistTask.cancel(true);
         int request = ++requestId;
         loading = true;
-        if (channels.isEmpty()) showStatus(R.string.loading_channels);
+        if (channels.isEmpty()) status.setVisibility(View.GONE);
         if (fromPhone && pairingStatus != null) pairingStatus.setText(R.string.pair_checking);
         playlistTask = loader.submit(() -> {
             Playlist result;
@@ -190,9 +192,8 @@ public final class PlayerActivity extends Activity {
         if (fromPhone) getPreferences(MODE_PRIVATE).edit()
                 .putString(PLAYLIST_PREFERENCE, requested.toASCIIString()).apply();
         playlist = loaded;
-        if (guideTask != null) guideTask.cancel(true);
-        guideRequestedAt = -GUIDE_REFRESH_MS;
-        menu.setEpg(Epg.EMPTY, R.string.no_guide_source);
+        cancelGuide();
+        menu.setEpg(Epg.EMPTY, 0, loaded.guideUrls.isEmpty() ? R.string.no_guide_source : 0);
         channels = loaded.channels;
         menu.setChannels(channels);
         String last = getPreferences(MODE_PRIVATE).getString("channel", "");
@@ -203,7 +204,6 @@ public final class PlayerActivity extends Activity {
                 break;
             }
         }
-        if (fromPhone && playback != null) playback.release();
         selectChannel(restored);
         if (fromPhone) closeMenu();
         else if (menu.getVisibility() == View.VISIBLE) menu.open(channels.get(channelIndex));
@@ -220,22 +220,30 @@ public final class PlayerActivity extends Activity {
 
     private void refreshGuide() {
         Playlist current = playlist;
-        long now = SystemClock.elapsedRealtime();
-        if (current == null || current.guideUrls.isEmpty() || now - guideRequestedAt < GUIDE_REFRESH_MS) return;
-        guideRequestedAt = now;
-        menu.setGuideStatus(R.string.guide_loading);
+        if (playback == null || current == null || current.guideUrls.isEmpty() || guideTask != null) return;
+        int run = ++guideRun;
         guideTask = guideLoader.submit(() -> {
             int result = R.string.guide_download_failed;
+            Epg closest = null;
+            long closestTime = 0;
+            long now = System.currentTimeMillis();
             for (URI address : current.guideUrls) {
                 if (Thread.currentThread().isInterrupted()) return;
                 HttpURLConnection connection = null;
                 try {
                     connection = connect(address);
                     try (InputStream input = connection.getInputStream()) {
-                        Epg guide = Epg.parse(input, System.currentTimeMillis());
+                        Epg guide = Epg.parse(input, current.channels);
                         if (guide.matches(current.channels)) {
-                            reportGuide(current, guide, R.string.no_guide);
-                            return;
+                            long anchor = guide.timelineAnchor(current.channels, now);
+                            if (anchor == now) {
+                                reportGuide(run, guide, 0, 0);
+                                return;
+                            }
+                            if (closest == null || Math.abs(now - anchor) < Math.abs(now - closestTime)) {
+                                closest = guide;
+                                closestTime = anchor;
+                            }
                         }
                         if (guide.hasProgrammes()) result = R.string.guide_no_match;
                         else if (result != R.string.guide_no_match) result = R.string.guide_empty;
@@ -246,19 +254,27 @@ public final class PlayerActivity extends Activity {
                     if (connection != null) connection.disconnect();
                 }
             }
-            reportGuide(current, null, result);
+            reportGuide(run, closest, closestTime, closest == null ? result : R.string.guide_other_date);
         });
     }
 
-    private void reportGuide(Playlist current, Epg guide, int result) {
+    private void cancelGuide() {
+        ++guideRun;
+        main.removeCallbacks(guideRefresh);
+        if (guideTask != null) guideTask.cancel(true);
+        guideTask = null;
+    }
+
+    private void reportGuide(int run, Epg guide, long anchor, int result) {
         runOnUiThread(() -> {
-            if (playlist != current || isFinishing() || isDestroyed()) return;
+            if (run != guideRun || playback == null || isFinishing() || isDestroyed()) return;
+            guideTask = null;
             if (guide == null) {
-                guideRequestedAt = SystemClock.elapsedRealtime() - GUIDE_REFRESH_MS + 30000;
                 menu.setGuideStatus(result);
             } else {
-                menu.setEpg(guide, result);
+                menu.setEpg(guide, anchor, result);
             }
+            main.postDelayed(guideRefresh, guide == null ? 60000 : GUIDE_REFRESH_MS);
         });
     }
 
@@ -285,10 +301,6 @@ public final class PlayerActivity extends Activity {
             alternatives--;
             moveSource(1);
             tune();
-        } else if (playback.hasPicture()) {
-            channelIndex = visibleChannel;
-            sourceIndex = visibleSource;
-            showStatus(R.string.switch_error);
         } else {
             showStatus(R.string.stream_error);
         }
@@ -308,9 +320,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openGuide() {
-        menu.open(channels.isEmpty() ? null : channels.get(playback != null && playback.hasPicture()
-                ? visibleChannel : channelIndex));
-        refreshGuide();
+        menu.open(channels.isEmpty() ? null : channels.get(channelIndex));
     }
 
     private void closeMenu() {
