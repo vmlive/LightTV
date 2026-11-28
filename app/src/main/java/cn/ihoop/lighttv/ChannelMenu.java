@@ -1,8 +1,6 @@
 package cn.ihoop.lighttv;
 
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -11,12 +9,10 @@ import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -25,11 +21,8 @@ import android.widget.TextView;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
 
-import java.util.ArrayList;
 import java.util.Date;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 final class ChannelMenu extends LinearLayout {
     interface Selection {
@@ -39,12 +32,9 @@ final class ChannelMenu extends LinearLayout {
     private static final int SECONDARY = 0xFFCBD7E4;
     private static final int LIVE = 0xFFA7EFDF;
 
-    private final Map<String, List<Playlist.Channel>> grouped = new LinkedHashMap<>();
     private final ListView channels;
     private final ChannelRows channelRows;
     private final RequestManager logos;
-    private final Button groups;
-    private final Button pairing;
     private final TextView scheduleTitle;
     private final TextView scheduleSubtitle;
     private final TextView channelHeading;
@@ -59,15 +49,15 @@ final class ChannelMenu extends LinearLayout {
 
     private Epg epg = Epg.EMPTY;
     private int guideStatus;
+    private String guideSample = "";
     private long guideAnchor;
     private int slotOffset;
     private long windowStart;
-    private String shownGroup;
     private Playlist.Channel playing;
     private Playlist.Channel highlighted;
     private long now;
 
-    ChannelMenu(Context context, Selection selection, Runnable openPairing) {
+    ChannelMenu(Context context, Selection selection) {
         super(context);
         logos = Glide.with(context);
         clock = DateFormat.getTimeFormat(context);
@@ -82,8 +72,6 @@ final class ChannelMenu extends LinearLayout {
 
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        groups = button(R.string.categories, this::chooseGroup);
-        header.addView(groups, new LayoutParams(dp(channelWidth), dp(44)));
         LinearLayout titles = new LinearLayout(context);
         titles.setOrientation(VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
@@ -94,8 +82,6 @@ final class ChannelMenu extends LinearLayout {
         scheduleSubtitle = text("", 15, SECONDARY);
         titles.addView(scheduleSubtitle);
         header.addView(titles, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
-        pairing = button(R.string.pair_action, openPairing);
-        header.addView(pairing, new LayoutParams(dp(118), dp(44)));
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(64)));
 
         LinearLayout ruler = new LinearLayout(context);
@@ -138,15 +124,10 @@ final class ChannelMenu extends LinearLayout {
     }
 
     void setChannels(List<Playlist.Channel> playlist) {
-        grouped.clear();
-        for (Playlist.Channel channel : playlist) {
-            List<Playlist.Channel> group = grouped.get(channel.group);
-            if (group == null) {
-                group = new ArrayList<>();
-                grouped.put(channel.group, group);
-            }
-            group.add(channel);
-        }
+        channelRows.setNotifyOnChange(false);
+        channelRows.clear();
+        channelRows.addAll(playlist);
+        channelRows.notifyDataSetChanged();
     }
 
     void setEpg(Epg epg, long anchor, int status) {
@@ -154,11 +135,13 @@ final class ChannelMenu extends LinearLayout {
         if (guideAnchor != anchor) slotOffset = 0;
         guideAnchor = anchor;
         guideStatus = status;
+        guideSample = "";
         if (getVisibility() == VISIBLE) updateWindow();
     }
 
-    void setGuideStatus(int status) {
+    void setGuideStatus(int status, String sample) {
         guideStatus = status;
+        guideSample = sample;
         updateDetail();
     }
 
@@ -167,16 +150,10 @@ final class ChannelMenu extends LinearLayout {
         now = System.currentTimeMillis();
         slotOffset = 0;
         setVisibility(VISIBLE);
-        if (current != null) {
-            showGroup(current.group, current);
-        } else {
-            shownGroup = null;
-            groups.setText(R.string.no_channels);
-            groups.setEnabled(false);
-            channelRows.clear();
-            showSchedule(null);
-            pairing.requestFocus();
-        }
+        int index = Math.max(0, channelRows.getPosition(current));
+        channels.requestFocus();
+        if (channelRows.getCount() > 0) channels.setSelection(index);
+        showSchedule(current);
         removeCallbacks(tick);
         refreshClock();
     }
@@ -205,81 +182,9 @@ final class ChannelMenu extends LinearLayout {
     }
 
     void moveHorizontal(boolean right) {
-        if (pairing.hasFocus()) {
-            if (!right && groups.isEnabled()) groups.requestFocus();
-        } else if (groups.hasFocus()) {
-            if (right) pairing.requestFocus();
-        } else if (right || slotOffset > 0 || guideAnchor != 0) {
-            int earliestSlot = guideAnchor == 0 ? 0 : -48;
-            slotOffset = Math.max(earliestSlot, Math.min(68, slotOffset + (right ? 1 : -1)));
-            updateWindow();
-        } else if (groups.isEnabled()) {
-            groups.requestFocus();
-        }
-    }
-
-    boolean moveVertical(int key) {
-        if (key == KeyEvent.KEYCODE_DPAD_UP && channels.hasFocus()
-                && channels.getSelectedItemPosition() <= 0) {
-            pairing.requestFocus();
-            return true;
-        }
-        if (key == KeyEvent.KEYCODE_DPAD_DOWN && (groups.hasFocus() || pairing.hasFocus())
-                && channelRows.getCount() > 0) {
-            channels.requestFocus();
-            return true;
-        }
-        return false;
-    }
-
-    private Button button(int title, Runnable action) {
-        Button button = new Button(getContext());
-        button.setText(title);
-        button.setAllCaps(false);
-        button.setSingleLine();
-        button.setEllipsize(TextUtils.TruncateAt.END);
-        int[] focus = {android.R.attr.state_focused};
-        StateListDrawable states = new StateListDrawable();
-        states.addState(focus, shape(0xFF9BF4E2, Color.WHITE));
-        states.addState(new int[0], shape(0xFF2B4255, 0xFF446176));
-        button.setBackground(states);
-        button.setTextColor(new ColorStateList(new int[][]{focus, new int[0]},
-                new int[]{0xFF102B29, Color.WHITE}));
-        button.setOnClickListener(view -> action.run());
-        return button;
-    }
-
-    private GradientDrawable shape(int color, int border) {
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(color);
-        background.setStroke(dp(2), border);
-        background.setCornerRadius(dp(8));
-        return background;
-    }
-
-    private void chooseGroup() {
-        String[] names = grouped.keySet().toArray(new String[0]);
-        int current = new ArrayList<>(grouped.keySet()).indexOf(shownGroup);
-        new AlertDialog.Builder(getContext()).setTitle(R.string.categories)
-                .setSingleChoiceItems(names, current, (dialog, index) -> {
-                    dialog.dismiss();
-                    showGroup(names[index], playing);
-                }).show();
-    }
-
-    private void showGroup(String name, Playlist.Channel current) {
-        shownGroup = name;
-        groups.setEnabled(true);
-        groups.setText(getContext().getString(R.string.group_label, name));
-        List<Playlist.Channel> entries = grouped.get(name);
-        channelRows.setNotifyOnChange(false);
-        channelRows.clear();
-        channelRows.addAll(entries);
-        channelRows.notifyDataSetChanged();
-        int index = Math.max(0, entries.indexOf(current));
-        channels.requestFocus();
-        channels.setSelection(index);
-        showSchedule(entries.get(index));
+        int earliestSlot = guideAnchor == 0 ? 0 : -48;
+        slotOffset = Math.max(earliestSlot, Math.min(68, slotOffset + (right ? 1 : -1)));
+        updateWindow();
     }
 
     private void showSchedule(Playlist.Channel channel) {
@@ -306,7 +211,11 @@ final class ChannelMenu extends LinearLayout {
                     highlighted.name, clock.format(new Date(selected.start)),
                     clock.format(new Date(selected.end))));
         }
-        if (guideStatus != 0) guideState.setText(guideStatus);
+        if (!guideSample.isEmpty() && guideStatus == R.string.guide_no_match) {
+            guideState.setText(getContext().getString(R.string.guide_no_match_sample, guideSample));
+        } else if (guideStatus != 0) {
+            guideState.setText(guideStatus);
+        }
         guideState.setVisibility(guideStatus == 0 ? GONE : VISIBLE);
     }
 

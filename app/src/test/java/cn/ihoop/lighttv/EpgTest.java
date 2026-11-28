@@ -133,6 +133,20 @@ public final class EpgTest {
                 + " stop='20261128133000 +0800'><title>" + title + "</title></programme>";
     }
 
+    @Test
+    public void showsSourceNamesForUnmatchedGuidesAndAcceptsPlusAlias() throws Exception {
+        Playlist list = playlist("#EXTM3U\n#EXTINF:-1,CCTV-5+高清\n/plus.ts\n");
+        String xml = "<tv><channel id='other'><display-name>地方频道</display-name></channel>"
+                + programme("other", "其他节目") + "</tv>";
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), list.channels);
+        assertFalse(guide.matches(list.channels));
+        assertEquals("地方频道", guide.identitySample());
+        String matching = "<tv>" + programme("CCTV5PLUS", "赛事直播") + "</tv>";
+        Epg result = Epg.parse(new ByteArrayInputStream(matching.getBytes(StandardCharsets.UTF_8)),
+                list.channels);
+        assertEquals("赛事直播", result.forChannel(list.channels.get(0)).get(0).title);
+    }
+
     private static Playlist playlist(String input) throws Exception {
         return Playlist.parse(new StringReader(input), LIST, LIST);
     }

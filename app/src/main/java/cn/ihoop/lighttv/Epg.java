@@ -35,6 +35,7 @@ final class Epg {
     private static final Pattern SUFFIX = Pattern.compile("(?:(?:超高清|高清|标清|fhd|uhd|hd|频道))+$");
     private static final Pattern DOMAIN = Pattern.compile("\\.(?:cn|china)$");
     private static final Pattern NUMBER = Pattern.compile("[0-9]+");
+    private static final Pattern CCTV_FIVE_PLUS = Pattern.compile("^(?:cctv|央视|中央电视台)0?5(?:plus|p)(?:体育赛事)?$");
     private static final Pattern SEPARATORS = Pattern.compile("[^\\p{L}\\p{N}+]");
     private static final Pattern CCTV = Pattern.compile("^(?:cctv|央视|中央电视台)0?(1[0-7]|[1-9])(?:台)?(\\+?)"
             + "(综合|财经|综艺|中文国际|国际|体育赛事|体育|电影|国防军事|军事|电视剧|"
@@ -42,6 +43,8 @@ final class Epg {
     private final Map<String, List<Programme>> programmes = new HashMap<>();
     private final Map<String, List<String>> aliases = new HashMap<>();
     private final Set<String> namedIds = new HashSet<>();
+    private final List<String> sampleNames = new ArrayList<>();
+    private final List<String> sampleIds = new ArrayList<>();
     private boolean unmatched;
 
     static final class Programme {
@@ -102,7 +105,8 @@ final class Epg {
         if (!shortened.isEmpty()) key = shortened;
         if (key.matches("^(?:cctv|央视|中央电视台)4k(?:超高清)?$")) return "cctv4k";
         if (key.matches("^(?:cgtn|中国国际电视台)(?:新闻)?(?:英语|英文)?$")) return "cgtn";
-        if (key.matches("^(?:cctv|央视|中央电视台)体育赛事$")) return "cctv5+";
+        if (key.matches("^(?:cctv|央视|中央电视台)体育赛事$")
+                || CCTV_FIVE_PLUS.matcher(key).matches()) return "cctv5+";
         Matcher cctv = CCTV.matcher(key);
         if (!cctv.matches()) return key;
         String number = cctv.group(1);
@@ -112,6 +116,23 @@ final class Epg {
 
     boolean hasProgrammes() {
         return unmatched || !programmes.isEmpty();
+    }
+
+    String identitySample() {
+        StringBuilder text = new StringBuilder();
+        for (String value : sampleNames.isEmpty() ? sampleIds : sampleNames) {
+            if (text.length() > 0) text.append("、");
+            text.append(value);
+        }
+        return text.toString();
+    }
+
+    private static void recordSample(List<String> samples, String value) {
+        if (samples.size() == 3 || value == null) return;
+        String label = value.replaceAll("[\\p{Cntrl}\\p{Cf}]", "").trim();
+        if (label.contains("://") || label.contains("?") || label.contains("@")) return;
+        if (label.length() > 20) label = label.substring(0, 19) + "…";
+        if (!label.isEmpty() && !samples.contains(label)) samples.add(label);
     }
 
     boolean matches(List<Playlist.Channel> channels) {
@@ -181,7 +202,9 @@ final class Epg {
                     while (parser.next() != XmlPullParser.END_DOCUMENT && parser.getDepth() >= 3) {
                         if (parser.getEventType() == XmlPullParser.START_TAG && parser.getDepth() == 3
                                 && "display-name".equals(parser.getName())) {
-                            String alias = normalize(parser.nextText());
+                            String label = parser.nextText();
+                            recordSample(guide.sampleNames, label);
+                            String alias = normalize(label);
                             if (!alias.isEmpty() && !alias.equals(normalize(id))) guide.namedIds.add(id);
                             guide.addAlias(alias, id);
                             if (wanted.contains(alias)) accepted.add(id);
@@ -190,6 +213,7 @@ final class Epg {
                 }
             } else if ("programme".equals(parser.getName())) {
                 String id = parser.getAttributeValue(null, "channel");
+                recordSample(guide.sampleIds, id);
                 if (id == null || unrelated.contains(id)) continue;
                 if (!accepted.contains(id) && !wanted.contains(normalize(id))) {
                     unrelated.add(id);

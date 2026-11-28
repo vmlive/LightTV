@@ -48,14 +48,21 @@ final class Playlist {
     }
 
     private static final class Entry {
+        final String group;
+        final String name;
         URI logo;
         String tvgId;
         String tvgName;
         final Set<URI> sources = new LinkedHashSet<>();
+
+        Entry(String group, String name) {
+            this.group = group;
+            this.name = name;
+        }
     }
 
     static Playlist parse(Reader input, URI playlistUri, URI credentialUri) throws IOException {
-        Map<String, Map<String, Entry>> groups = new LinkedHashMap<>();
+        Map<String, Entry> entries = new LinkedHashMap<>();
         String name = null;
         String group = DEFAULT_GROUP;
         URI logo = null;
@@ -97,15 +104,11 @@ final class Playlist {
             } else if (name != null && !name.isEmpty() && !line.isEmpty() && !line.startsWith("#")) {
                 URI url = streamUri(line, playlistUri, credentialUri);
                 if (url != null) {
-                    Map<String, Entry> names = groups.get(group);
-                    if (names == null) {
-                        names = new LinkedHashMap<>();
-                        groups.put(group, names);
-                    }
-                    Entry entry = names.get(name);
+                    String key = group + "\n" + name;
+                    Entry entry = entries.get(key);
                     if (entry == null) {
-                        entry = new Entry();
-                        names.put(name, entry);
+                        entry = new Entry(group, name);
+                        entries.put(key, entry);
                     }
                     if (entry.logo == null) entry.logo = logo;
                     if (entry.tvgId == null) entry.tvgId = tvgId;
@@ -116,10 +119,8 @@ final class Playlist {
         }
 
         List<Channel> channels = new ArrayList<>();
-        for (Map.Entry<String, Map<String, Entry>> groupEntry : groups.entrySet()) {
-            for (Map.Entry<String, Entry> channel : groupEntry.getValue().entrySet()) {
-                channels.add(new Channel(groupEntry.getKey(), channel.getKey(), channel.getValue()));
-            }
+        for (Entry entry : entries.values()) {
+            channels.add(new Channel(entry.group, entry.name, entry));
         }
         if (!channels.isEmpty() && playlistUri.getPath().endsWith("/playlist.m3u")) {
             guideUrls.add(httpUri("epg.xml", playlistUri, credentialUri));

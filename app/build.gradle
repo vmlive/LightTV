@@ -23,8 +23,8 @@ android {
         applicationId 'cn.ihoop.lighttv'
         minSdk 21
         targetSdk 35
-        versionCode 7
-        versionName '0.7.0'
+        versionCode 8
+        versionName '0.8.0'
         buildConfigField 'String', 'PLAYLIST_URL', '"' + playlistUri.toASCIIString() + '"'
     }
 
@@ -44,8 +44,6 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
     implementation 'androidx.media3:media3-ui:1.6.1'
     implementation 'com.github.bumptech.glide:glide:4.16.0'
-    implementation 'org.nanohttpd:nanohttpd:2.3.1'
-    implementation 'com.google.zxing:core:3.4.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'net.sf.kxml:kxml2:2.3.0'
 }

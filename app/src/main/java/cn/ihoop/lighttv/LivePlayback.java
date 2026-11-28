@@ -5,14 +5,18 @@ import android.view.LayoutInflater;
 import android.widget.FrameLayout;
 
 import androidx.annotation.OptIn;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
@@ -24,7 +28,7 @@ import java.net.URI;
 final class LivePlayback implements Player.Listener {
     interface Events {
         void visible();
-        void failed();
+        void failed(int message);
     }
 
     private final FrameLayout screen;
@@ -32,8 +36,23 @@ final class LivePlayback implements Player.Listener {
     private final PlayerView view;
     private final ExoPlayer player;
     private volatile URI credential;
-    private boolean ready;
+    private static final long FIRST_FRAME_TIMEOUT_MS = 15000;
+    private final Runnable firstFrameTimeout = () -> fail(R.string.first_frame_timeout);
+    private int tuneId;
+    private boolean firstFrame;
     private boolean failed;
+    private final AnalyticsListener videoEvents = new AnalyticsListener() {
+        @Override
+        public void onRenderedFirstFrame(EventTime event, Object output, long renderTimeMs) {
+            if (failed || firstFrame || event.windowIndex < 0
+                    || event.windowIndex >= event.timeline.getWindowCount()) return;
+            MediaItem item = event.timeline.getWindow(event.windowIndex, new Timeline.Window()).mediaItem;
+            if (!Integer.toString(tuneId).equals(item.mediaId)) return;
+            firstFrame = true;
+            screen.removeCallbacks(firstFrameTimeout);
+            events.visible();
+        }
+    };
 
     LivePlayback(FrameLayout screen, Events events) {
         this.screen = screen;
@@ -69,30 +88,55 @@ final class LivePlayback implements Player.Listener {
         screen.addView(view);
         view.setPlayer(player);
         player.addListener(this);
+        player.addAnalyticsListener(videoEvents);
     }
 
     void play(URI url, URI credential) {
         this.credential = credential;
-        ready = false;
+        screen.removeCallbacks(firstFrameTimeout);
+        firstFrame = false;
         failed = false;
-        player.setMediaItem(MediaItem.fromUri(Uri.parse(url.toASCIIString())));
+        String id = Integer.toString(++tuneId);
+        player.setMediaItem(new MediaItem.Builder().setMediaId(id)
+                .setUri(Uri.parse(url.toASCIIString())).build());
         player.prepare();
         player.play();
+        if (!failed && !firstFrame && Integer.toString(tuneId).equals(id)) {
+            screen.postDelayed(firstFrameTimeout, FIRST_FRAME_TIMEOUT_MS);
+        }
     }
 
     @Override
     public void onEvents(Player source, Player.Events changes) {
-        if (failed) return;
-        if (source.getPlayerError() != null || source.getPlaybackState() == Player.STATE_ENDED) {
-            failed = true;
-            events.failed();
-        } else if (!ready && source.getPlaybackState() == Player.STATE_READY) {
-            ready = true;
-            events.visible();
+        if (failed || tuneId == 0) return;
+        PlaybackException error = source.getPlayerError();
+        if (error != null && changes.contains(Player.EVENT_PLAYER_ERROR)) {
+            int code = error.errorCode;
+            boolean decoder = code >= PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                    && code <= PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
+            boolean network = code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                    || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT;
+            fail(decoder ? R.string.decoder_error : network ? R.string.stream_network_error : R.string.stream_error);
+        } else if (source.getPlaybackState() == Player.STATE_ENDED) {
+            fail(R.string.stream_error);
+        } else if (!firstFrame && source.getPlaybackState() == Player.STATE_READY
+                && source.getCurrentTracks().containsType(C.TRACK_TYPE_VIDEO)
+                && !source.getCurrentTracks().isTypeSupported(C.TRACK_TYPE_VIDEO)) {
+            fail(R.string.decoder_error);
         }
     }
 
+    private void fail(int message) {
+        if (failed) return;
+        failed = true;
+        screen.removeCallbacks(firstFrameTimeout);
+        player.stop();
+        events.failed(message);
+    }
+
     void release() {
+        screen.removeCallbacks(firstFrameTimeout);
+        player.removeAnalyticsListener(videoEvents);
         player.removeListener(this);
         view.setPlayer(null);
         screen.removeView(view);

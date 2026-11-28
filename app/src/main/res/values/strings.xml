@@ -1,23 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LightTV</string>
-    <string name="categories">分组</string>
-    <string name="group_label">分组 · %1$s</string>
     <string name="guide_title">节目单</string>
-    <string name="guide_keys">左右浏览节目时段 · 上移至顶部可选扫码导入 · 确认播放</string>
+    <string name="guide_keys">左右浏览节目时段 · 上下选择频道 · 确认播放</string>
     <string name="programme_details">%1$s  ·  %2$s–%3$s</string>
     <string name="no_guide_source">频道列表未提供 EPG 地址</string>
     <string name="guide_download_failed">节目单读取失败，请检查 rtp2httpd 的 EPG 地址和服务端缓存</string>
     <string name="guide_no_match">已读取节目单，但未找到与当前频道名称或 ID 对应的节目</string>
     <string name="guide_empty">节目源未提供可读取的时间与节目</string>
     <string name="guide_other_date">节目源未覆盖当前时段，已定位到最近有数据的日期</string>
-    <string name="no_channels">暂无频道</string>
-    <string name="pair_action">扫码导入</string>
-    <string name="pair_instruction">请让手机与电视连接同一局域网。用手机扫描二维码，在打开的页面粘贴 M3U 地址。二维码有效期 5 分钟。</string>
-    <string name="pair_no_network">无法开启扫码导入，请确认电视已连接局域网</string>
-    <string name="pair_checking">正在验证手机发送的频道列表…</string>
-    <string name="pair_failed">无法读取新频道列表，已保留原设置。请关闭后重新扫码。</string>
-    <string name="pair_applied">新频道列表已应用，按确认返回观看</string>
     <string name="playlist_error">无法读取频道列表 · 按确认重试</string>
     <string name="stream_error">当前频道无法播放 · 按上下键换台或按确认打开列表</string>
+    <string name="decoder_error">电视无法解码此视频 · 可尝试高清线路</string>
+    <string name="stream_network_error">直播连接超时或中断 · 请检查网络</string>
+    <string name="first_frame_timeout">等待视频首帧超时 · 请检查网络或尝试高清线路</string>
+    <string name="guide_no_match_sample">节目单频道未匹配 · 源中示例：%1$s</string>
 </resources>
