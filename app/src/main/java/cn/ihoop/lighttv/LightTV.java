@@ -8,6 +8,8 @@ import android.app.ActivityManager;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -34,6 +36,8 @@ public final class LightTV extends Activity {
     // Keep the preferences file created by the previous launcher activity.
     private static final String PREFERENCES = "PlayerActivity";
     private static final long GUIDE_REFRESH_MS = 30 * 60 * 1000;
+    private static final long GUIDE_WAIT_LIMIT_MS = 9000;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final ExecutorService guideLoader = Executors.newSingleThreadExecutor(task ->
@@ -45,6 +49,8 @@ public final class LightTV extends Activity {
     private Playlist playlist;
     private Future<?> guideTask;
     private int guideRun;
+    private Runnable guideNetworkCheck;
+    private Playlist.Channel playingChannel;
     private long guideFreshUntil;
     private PlaylistStore playlistStore;
     private GuideStore guideStore;
@@ -102,6 +108,7 @@ public final class LightTV extends Activity {
             @Override
             public void visible() {
                 initialPlayback = false;
+                playingChannel = channels.get(channelIndex);
                 status.setVisibility(View.GONE);
                 getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
                         .putString("channel", channels.get(channelIndex).key).apply();
@@ -124,6 +131,7 @@ public final class LightTV extends Activity {
         cancelGuide();
         playback.release();
         playback = null;
+        playingChannel = null;
         super.onStop();
     }
 
@@ -172,6 +180,7 @@ public final class LightTV extends Activity {
         menu.setEpg(Epg.EMPTY, 0, loaded.guideUrls.isEmpty() ? R.string.no_guide_source : 0);
         channels = loaded.channels;
         menu.setChannels(channels);
+        playingChannel = null;
         String last = getSharedPreferences(PREFERENCES, MODE_PRIVATE).getString("channel", "");
         int restored = 0;
         for (int i = 0; i < channels.size(); i++) {
@@ -195,24 +204,41 @@ public final class LightTV extends Activity {
     private void refreshGuide() {
         Playlist current = playlist;
         if (playback == null || current == null || current.guideUrls.isEmpty()
-                || guideTask != null || SystemClock.elapsedRealtime() < guideFreshUntil) return;
+                || guideTask != null || guideNetworkCheck != null
+                || SystemClock.elapsedRealtime() < guideFreshUntil) return;
         int run = ++guideRun;
+        guideTask = guideLoader.submit(() -> {
+            long now = System.currentTimeMillis();
+            Epg saved = guideStore.cached(current, now, GUIDE_REFRESH_MS);
+            long anchor = saved == null ? 0 : saved.timelineAnchor(current.channels, now);
+            if (saved != null && anchor == now) {
+                reportGuide(run, saved, 0, 0, "");
+                return;
+            }
+            runOnUiThread(() -> {
+                if (run != guideRun || playback == null || isFinishing() || isDestroyed()) return;
+                guideTask = null;
+                waitForGuideNetwork(run, current, saved, anchor, SystemClock.elapsedRealtime());
+            });
+        });
+    }
+
+    private void waitForGuideNetwork(int run, Playlist current, Epg saved, long cachedAnchor, long since) {
+        guideNetworkCheck = null;
+        if (run != guideRun || playback == null || isFinishing() || isDestroyed()) return;
+        if (menu.getVisibility() != View.VISIBLE && status.getVisibility() != View.VISIBLE
+                && !playback.hasGuideDownloadHeadroom()
+                && SystemClock.elapsedRealtime() - since < GUIDE_WAIT_LIMIT_MS) {
+            guideNetworkCheck = () -> waitForGuideNetwork(run, current, saved, cachedAnchor, since);
+            main.postDelayed(guideNetworkCheck, 300);
+            return;
+        }
         guideTask = guideLoader.submit(() -> {
             int result = R.string.guide_download_failed;
             String sample = "";
-            Epg closest = null;
-            long closestTime = 0;
+            Epg closest = saved;
+            long closestTime = cachedAnchor;
             long now = System.currentTimeMillis();
-            Epg saved = guideStore.cached(current, now, GUIDE_REFRESH_MS);
-            if (saved != null) {
-                long anchor = saved.timelineAnchor(current.channels, now);
-                if (anchor == now) {
-                    reportGuide(run, saved, 0, 0, "");
-                    return;
-                }
-                closest = saved;
-                closestTime = anchor;
-            }
             for (URI address : current.guideUrls) {
                 if (Thread.currentThread().isInterrupted()) return;
                 HttpURLConnection connection = null;
@@ -253,6 +279,8 @@ public final class LightTV extends Activity {
 
     private void cancelGuide() {
         ++guideRun;
+        if (guideNetworkCheck != null) main.removeCallbacks(guideNetworkCheck);
+        guideNetworkCheck = null;
         if (guideTask != null) guideTask.cancel(true);
         guideTask = null;
     }
@@ -317,7 +345,9 @@ public final class LightTV extends Activity {
     }
 
     private void openGuide() {
-        menu.open(channels.isEmpty() ? null : channels.get(channelIndex));
+        Playlist.Channel current = playingChannel != null
+                ? playingChannel : channels.isEmpty() ? null : channels.get(channelIndex);
+        menu.open(current);
         refreshGuide();
     }
 

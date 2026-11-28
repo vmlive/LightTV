@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
@@ -61,10 +62,10 @@ final class ChannelMenu extends LinearLayout {
         logos = Glide.with(context);
         setPadding(dp(18), dp(15), dp(18), dp(15));
         setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xA7081A35, 0x540D264B, 0x0F0D264B}));
+                new int[]{0x49081A35, 0x240D264B, 0x000D264B}));
         setClickable(true);
 
-        LinearLayout channelPane = pane(0xB8122D55);
+        LinearLayout channelPane = pane(0x8E122D55);
         TextView channelTitle = text(context.getString(R.string.channel_list_title), 20, PRIMARY);
         channelTitle.setTypeface(null, Typeface.BOLD);
         channelTitle.setPadding(dp(12), 0, 0, 0);
@@ -73,7 +74,7 @@ final class ChannelMenu extends LinearLayout {
         channels = list(channelRows);
         channelPane.addView(channels, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout epgPane = pane(0xBB0D2345);
+        LinearLayout epgPane = pane(0x780D2345);
         programmeTitle = text(context.getString(R.string.guide_title), 22, PRIMARY);
         programmeTitle.setTypeface(null, Typeface.BOLD);
         programmeTitle.setPadding(dp(10), 0, dp(8), 0);
@@ -144,7 +145,11 @@ final class ChannelMenu extends LinearLayout {
         now = System.currentTimeMillis();
         setVisibility(VISIBLE);
         channels.requestFocus();
-        if (current != null) channels.setSelection(Math.max(0, channelRows.getPosition(current)));
+        if (current != null) {
+            int position = Math.max(0, channelRows.getPosition(current));
+            int visibleRows = Math.max(1, channels.getHeight() / dp(62));
+            channels.setSelectionFromTop(position, dp(62) * (visibleRows / 2));
+        }
         populateSchedule(current);
         removeCallbacks(tick);
         postDelayed(tick, 30000);
@@ -231,7 +236,12 @@ final class ChannelMenu extends LinearLayout {
         selection.setColor(0xEB2165AD);
         selection.setStroke(dp(2), PRIMARY);
         selection.setCornerRadius(dp(10));
-        list.setSelector(selection);
+        ColorDrawable noSelection = new ColorDrawable(Color.TRANSPARENT);
+        list.setSelector(noSelection);
+        list.setOnFocusChangeListener((view, focused) -> {
+            list.setSelector(focused ? selection : noSelection);
+            list.invalidate();
+        });
         return list;
     }
 
@@ -319,17 +329,31 @@ final class ChannelMenu extends LinearLayout {
 
         @Override
         public View getView(int position, View recycled, ViewGroup parent) {
-            TextView row = (TextView) recycled;
-            if (row == null) {
-                row = text("", 17, PRIMARY);
-                row.setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(40)));
-                row.setPadding(dp(10), 0, dp(8), 0);
-            }
+            ProgrammeRow row = recycled == null ? new ProgrammeRow() : (ProgrammeRow) recycled;
             Epg.Programme programme = getItem(position);
-            row.setText(getContext().getString(R.string.schedule_row,
+            row.title.setText(getContext().getString(R.string.schedule_row,
                     clock.format(new Date(programme.start)), programme.title));
-            row.setTextColor(programme.isOnAir(now) ? LIVE : PRIMARY);
+            boolean onAir = programme.isOnAir(now);
+            row.title.setTextColor(onAir ? LIVE : PRIMARY);
+            row.live.setVisibility(onAir && playing == highlighted ? VISIBLE : GONE);
             return row;
+        }
+    }
+
+    private final class ProgrammeRow extends LinearLayout {
+        final TextView title;
+        final TextView live;
+
+        ProgrammeRow() {
+            super(ChannelMenu.this.getContext());
+            setGravity(Gravity.CENTER_VERTICAL);
+            setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(40)));
+            setPadding(dp(10), 0, dp(8), 0);
+            title = text("", 17, PRIMARY);
+            addView(title, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+            live = text(getContext().getString(R.string.schedule_live), 14, LIVE);
+            live.setPadding(dp(6), 0, 0, 0);
+            addView(live, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
         }
     }
 }

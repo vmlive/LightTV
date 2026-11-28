@@ -5,6 +5,7 @@
     <string name="channel_list_title">直播频道</string>
     <string name="schedule_date_range">%1$s · %2$s–%3$s</string>
     <string name="schedule_row">%1$s　%2$s</string>
+    <string name="schedule_live">(live)</string>
     <string name="no_guide_source">频道列表未提供 EPG 地址</string>
     <string name="guide_download_failed">节目单读取失败，请检查 rtp2httpd 的 EPG 地址和服务端缓存</string>
     <string name="guide_no_match">已读取节目单，但未找到与当前频道名称或 ID 对应的节目</string>

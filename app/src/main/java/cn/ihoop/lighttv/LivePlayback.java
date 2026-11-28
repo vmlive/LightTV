@@ -316,6 +316,11 @@ final class LivePlayback implements Player.Listener {
         events.visible();
     }
 
+    boolean hasGuideDownloadHeadroom() {
+        return firstFrame && !failed && pending == null && player.isPlaying()
+                && player.getTotalBufferedDuration() >= 3200;
+    }
+
     private void fail(int message) {
         if (failed) return;
         failed = true;
@@ -336,7 +341,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     private static final class StartupLoadControl extends DefaultLoadControl {
-        private static final long FIRST_BUFFER_US = 1_500_000;
+        private static final long FIRST_BUFFER_US = 1_200_000;
         private volatile long startupUntilMs;
 
         StartupLoadControl() {
