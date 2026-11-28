@@ -9,12 +9,12 @@
         android:banner="@drawable/tv_banner"
         android:enableOnBackInvokedCallback="false"
         android:icon="@drawable/tv_icon"
-        android:label="@string/app_name"
+        android:label="LightTV"
         android:theme="@style/LightTvTheme"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".PlayerActivity"
-            android:label="@string/app_name"
+            android:label="LightTV"
             android:exported="true"
             android:screenOrientation="landscape">
             <intent-filter>

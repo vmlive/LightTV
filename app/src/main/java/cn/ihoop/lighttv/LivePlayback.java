@@ -3,12 +3,15 @@ package cn.ihoop.lighttv;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.widget.FrameLayout;
 
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -17,8 +20,14 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.DecoderReuseEvaluation;
+import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager;
@@ -30,6 +39,8 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 
 @OptIn(markerClass = UnstableApi.class)
 final class LivePlayback implements Player.Listener {
@@ -59,13 +70,25 @@ final class LivePlayback implements Player.Listener {
     private boolean firstFrame;
     private boolean frameRendered;
     private boolean failed;
+    private String videoDecoder;
+    private Format videoFormat;
+    private volatile DecoderRetry decoderRetry;
     private final AnalyticsListener videoEvents = new AnalyticsListener() {
         @Override
+        public void onVideoDecoderInitialized(EventTime event, String decoderName,
+                long initializedAt, long initializationDuration) {
+            if (isCurrent(event)) videoDecoder = decoderName;
+        }
+
+        @Override
+        public void onVideoInputFormatChanged(EventTime event, Format format,
+                DecoderReuseEvaluation evaluation) {
+            if (isCurrent(event)) videoFormat = format;
+        }
+
+        @Override
         public void onRenderedFirstFrame(EventTime event, Object output, long renderTimeMs) {
-            if (failed || firstFrame || event.windowIndex < 0
-                    || event.windowIndex >= event.timeline.getWindowCount()) return;
-            MediaItem item = event.timeline.getWindow(event.windowIndex, new Timeline.Window()).mediaItem;
-            if (!item.mediaId.equals(tuneId)) return;
+            if (failed || firstFrame || !isCurrent(event)) return;
             frameRendered = true;
             reportPlayingFrame();
         }
@@ -94,7 +117,9 @@ final class LivePlayback implements Player.Listener {
         DefaultPreloadManager.Builder builder = new DefaultPreloadManager.Builder(screen.getContext(),
                 index -> new DefaultPreloadManager.Status(
                         DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, PRELOAD_DURATION_MS))
-                .setRenderersFactory(new DefaultRenderersFactory(screen.getContext()).setEnableDecoderFallback(true))
+                .setRenderersFactory(new DefaultRenderersFactory(screen.getContext())
+                        .setEnableDecoderFallback(true)
+                        .setMediaCodecSelector(this::getDecoderInfos))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(network, extractors))
                 .setLoadControl(buffers);
         preloader = builder.build();
@@ -162,11 +187,18 @@ final class LivePlayback implements Player.Listener {
     }
 
     private void startTune(MediaItem item, MediaSource source) {
+        startTune(item, source, null);
+    }
+
+    private void startTune(MediaItem item, MediaSource source, DecoderRetry retry) {
         activeUrl = URI.create(item.localConfiguration.uri.toString());
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
         frameRendered = false;
         failed = false;
+        videoDecoder = null;
+        videoFormat = null;
+        decoderRetry = retry;
         tuneId = item.mediaId;
         MediaItem previous = managedActive;
         managedActive = source == null ? null : item;
@@ -193,6 +225,10 @@ final class LivePlayback implements Player.Listener {
             int code = error.errorCode;
             boolean decoder = code >= PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
                     && code <= PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
+            if (decoder) {
+                logDecoderError(error);
+                if (code == PlaybackException.ERROR_CODE_DECODING_FAILED && retryUhdDecoder()) return;
+            }
             boolean network = code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                     || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT;
             fail(decoder ? R.string.decoder_error : network ? R.string.stream_network_error : R.string.stream_error);
@@ -207,8 +243,69 @@ final class LivePlayback implements Player.Listener {
         }
     }
 
-    boolean isPlaying() {
-        return player.isPlaying();
+    private boolean isCurrent(AnalyticsListener.EventTime event) {
+        return event.windowIndex >= 0 && event.windowIndex < event.timeline.getWindowCount()
+                && event.timeline.getWindow(event.windowIndex, new Timeline.Window())
+                        .mediaItem.mediaId.equals(tuneId);
+    }
+
+    private void logDecoderError(PlaybackException error) {
+        if (error instanceof ExoPlaybackException) {
+            ExoPlaybackException renderer = (ExoPlaybackException) error;
+            if (renderer.type == ExoPlaybackException.TYPE_RENDERER) {
+                if (renderer.rendererFormat != null) videoFormat = renderer.rendererFormat;
+                Exception cause = renderer.getRendererException();
+                if (cause instanceof MediaCodecDecoderException) {
+                    MediaCodecInfo info = ((MediaCodecDecoderException) cause).codecInfo;
+                    if (info != null) videoDecoder = info.name;
+                }
+            }
+        }
+        Format format = videoFormat;
+        String details = format == null ? "unknown format" : format.sampleMimeType + " "
+                + format.width + "x" + format.height + " " + format.frameRate + "fps";
+        Log.w("LightTV", error.getErrorCodeName() + " " + videoDecoder + " " + details);
+    }
+
+    private List<MediaCodecInfo> getDecoderInfos(String mime, boolean secure, boolean tunneling)
+            throws MediaCodecUtil.DecoderQueryException {
+        List<MediaCodecInfo> available = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling);
+        DecoderRetry retry = decoderRetry;
+        if (retry == null || !mime.equals(retry.format.sampleMimeType)) return available;
+        return alternateDecoders(available, retry);
+    }
+
+    private static List<MediaCodecInfo> alternateDecoders(List<MediaCodecInfo> available, DecoderRetry retry)
+            throws MediaCodecUtil.DecoderQueryException {
+        List<MediaCodecInfo> supported = new ArrayList<>();
+        for (MediaCodecInfo codec : available) {
+            if (codec.hardwareAccelerated && !codec.name.equals(retry.failedName)
+                    && codec.isFormatSupported(retry.format)) {
+                supported.add(codec);
+            }
+        }
+        return supported;
+    }
+
+    private boolean retryUhdDecoder() {
+        if (decoderRetry != null || videoDecoder == null || videoFormat == null) return false;
+        Format format = videoFormat;
+        if (!MimeTypes.isVideo(format.sampleMimeType) || (format.width < 3000 && format.height < 1800)) {
+            return false;
+        }
+        DecoderRetry retry = new DecoderRetry(videoDecoder, format);
+        try {
+            List<MediaCodecInfo> available = MediaCodecSelector.DEFAULT
+                    .getDecoderInfos(format.sampleMimeType, false, false);
+            if (alternateDecoders(available, retry).isEmpty()) return false;
+        } catch (MediaCodecUtil.DecoderQueryException ignored) {
+            return false;
+        }
+        player.stop();
+        MediaItem item = new MediaItem.Builder().setMediaId(Integer.toString(++nextTuneId))
+                .setUri(Uri.parse(activeUrl.toASCIIString())).build();
+        startTune(item, null, retry);
+        return true;
     }
 
     private void reportPlayingFrame() {
@@ -254,6 +351,16 @@ final class LivePlayback implements Player.Listener {
             long minimum = parameters.targetLiveOffsetUs == C.TIME_UNSET
                     ? STARTUP_BUFFER_US : Math.min(STARTUP_BUFFER_US, parameters.targetLiveOffsetUs / 2);
             return parameters.bufferedDurationUs >= minimum;
+        }
+    }
+
+    private static final class DecoderRetry {
+        final String failedName;
+        final Format format;
+
+        DecoderRetry(String failedName, Format format) {
+            this.failedName = failedName;
+            this.format = format;
         }
     }
 }

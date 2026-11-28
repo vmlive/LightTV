@@ -5,18 +5,15 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 
@@ -35,7 +32,6 @@ import java.util.concurrent.Future;
 public final class PlayerActivity extends Activity {
     private static final URI PLAYLIST_URI = URI.create(BuildConfig.PLAYLIST_URL);
     private static final long GUIDE_REFRESH_MS = 30 * 60 * 1000;
-    private static final long GUIDE_START_DELAY_MS = 5000;
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final ExecutorService guideLoader = Executors.newSingleThreadExecutor(task ->
@@ -43,16 +39,14 @@ public final class PlayerActivity extends Activity {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
                 task.run();
             }, "LightTV-EPG"));
-    private final Handler main = new Handler(Looper.getMainLooper());
     private List<Playlist.Channel> channels = Collections.emptyList();
     private Playlist playlist;
     private Future<?> guideTask;
     private int guideRun;
-    private final Runnable guideRefresh = this::refreshGuide;
+    private long guideFreshUntil;
     private PlaylistStore playlistStore;
     private boolean usingCachedPlaylist;
-    private View startup;
-    private ProgressBar startupProgress;
+    private boolean initialPlayback;
     private FrameLayout video;
     private ChannelMenu menu;
     private TextView status;
@@ -66,7 +60,9 @@ public final class PlayerActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         playlistStore = new PlaylistStore(getCacheDir(), PLAYLIST_URI);
-        setTaskDescription(new ActivityManager.TaskDescription(getString(R.string.app_name)));
+        setTitle(R.string.app_name);
+        setTaskDescription(new ActivityManager.TaskDescription(getString(R.string.app_name),
+                BitmapFactory.decodeResource(getResources(), R.drawable.tv_icon), 0xFF10202D));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -76,9 +72,6 @@ public final class PlayerActivity extends Activity {
         root.addView(video, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         video.setOnClickListener(view -> openMenuOrReload());
-
-        startup = startupView();
-        root.addView(startup, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         status = overlayText();
         status.setOnClickListener(view -> openMenuOrReload());
@@ -99,16 +92,12 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        startup.setVisibility(View.VISIBLE);
-        startupProgress.setVisibility(View.VISIBLE);
+        initialPlayback = true;
         if (channels.isEmpty() && !loading) loadChannels(true);
         playback = new LivePlayback(video, new LivePlayback.Events() {
             @Override
             public void visible() {
-                if (startup.getVisibility() == View.VISIBLE) {
-                    startup.setVisibility(View.GONE);
-                    main.postDelayed(guideRefresh, GUIDE_START_DELAY_MS);
-                }
+                initialPlayback = false;
                 status.setVisibility(View.GONE);
                 getPreferences(MODE_PRIVATE).edit()
                         .putString("channel", channels.get(channelIndex).key).apply();
@@ -125,7 +114,6 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onStop() {
         closeMenu();
-        cancelGuide();
         playback.release();
         playback = null;
         super.onStop();
@@ -141,7 +129,6 @@ public final class PlayerActivity extends Activity {
     private void loadChannels(boolean allowCache) {
         loading = true;
         status.setVisibility(View.GONE);
-        if (startup.getVisibility() == View.VISIBLE) startupProgress.setVisibility(View.VISIBLE);
         loader.execute(() -> {
             Playlist result = allowCache ? playlistStore.cached() : null;
             boolean cached = result != null;
@@ -173,6 +160,7 @@ public final class PlayerActivity extends Activity {
         }
         playlist = loaded;
         cancelGuide();
+        guideFreshUntil = 0;
         menu.setEpg(Epg.EMPTY, 0, loaded.guideUrls.isEmpty() ? R.string.no_guide_source : 0);
         channels = loaded.channels;
         menu.setChannels(channels);
@@ -185,7 +173,7 @@ public final class PlayerActivity extends Activity {
             }
         }
         selectChannel(restored);
-        if (menu.getVisibility() == View.VISIBLE) menu.open(channels.get(channelIndex));
+        if (menu.getVisibility() == View.VISIBLE) openGuide();
     }
 
     private static HttpURLConnection connect(URI address) throws IOException {
@@ -197,12 +185,8 @@ public final class PlayerActivity extends Activity {
 
     private void refreshGuide() {
         Playlist current = playlist;
-        if (playback == null || current == null || current.guideUrls.isEmpty() || guideTask != null) return;
-        if (startup.getVisibility() == View.GONE && status.getVisibility() == View.GONE
-                && !playback.isPlaying()) {
-            main.postDelayed(guideRefresh, GUIDE_START_DELAY_MS);
-            return;
-        }
+        if (playback == null || current == null || current.guideUrls.isEmpty()
+                || guideTask != null || SystemClock.elapsedRealtime() < guideFreshUntil) return;
         int run = ++guideRun;
         guideTask = guideLoader.submit(() -> {
             int result = R.string.guide_download_failed;
@@ -215,7 +199,8 @@ public final class PlayerActivity extends Activity {
                 HttpURLConnection connection = null;
                 try {
                     connection = connect(address);
-                    try (InputStream input = connection.getInputStream()) {
+                    connection.setRequestProperty("Accept-Encoding", "gzip");
+                    try (InputStream input = new GuideInput(connection.getInputStream())) {
                         Epg guide = Epg.parse(input, current.channels);
                         if (guide.matches(current.channels)) {
                             long anchor = guide.timelineAnchor(current.channels, now);
@@ -247,7 +232,6 @@ public final class PlayerActivity extends Activity {
 
     private void cancelGuide() {
         ++guideRun;
-        main.removeCallbacks(guideRefresh);
         if (guideTask != null) guideTask.cancel(true);
         guideTask = null;
     }
@@ -261,7 +245,7 @@ public final class PlayerActivity extends Activity {
             } else {
                 menu.setEpg(guide, anchor, result);
             }
-            main.postDelayed(guideRefresh, guide == null ? 60000 : GUIDE_REFRESH_MS);
+            guideFreshUntil = SystemClock.elapsedRealtime() + (guide == null ? 60000 : GUIDE_REFRESH_MS);
         });
     }
 
@@ -280,10 +264,6 @@ public final class PlayerActivity extends Activity {
         if (playback == null) return;
         Playlist.Channel channel = channels.get(channelIndex);
         status.setVisibility(View.GONE);
-        if (startup.getVisibility() == View.VISIBLE) {
-            startupProgress.setVisibility(View.VISIBLE);
-            main.removeCallbacks(guideRefresh);
-        }
         playback.play(channel.sources.get(sourceIndex), PLAYLIST_URI);
     }
 
@@ -293,13 +273,12 @@ public final class PlayerActivity extends Activity {
             moveSource(1);
             tune();
         } else {
-            if (usingCachedPlaylist && startup.getVisibility() == View.VISIBLE && !loading) {
+            if (usingCachedPlaylist && initialPlayback && !loading) {
                 usingCachedPlaylist = false;
                 loadChannels(false);
                 return;
             }
             showStatus(message);
-            if (startup.getVisibility() == View.VISIBLE) main.postDelayed(guideRefresh, GUIDE_START_DELAY_MS);
         }
     }
 
@@ -318,9 +297,11 @@ public final class PlayerActivity extends Activity {
 
     private void openGuide() {
         menu.open(channels.isEmpty() ? null : channels.get(channelIndex));
+        refreshGuide();
     }
 
     private void closeMenu() {
+        cancelGuide();
         menu.close();
         video.requestFocus();
     }
@@ -383,30 +364,8 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showStatus(int text) {
-        startupProgress.setVisibility(View.INVISIBLE);
         status.setText(text);
         status.setVisibility(View.VISIBLE);
-    }
-
-    private View startupView() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setGravity(Gravity.CENTER);
-        content.setBackgroundResource(R.color.startup_background);
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.tv_icon);
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        content.addView(icon, new LinearLayout.LayoutParams(dp(84), dp(84)));
-        TextView title = new TextView(this);
-        title.setText(R.string.app_name);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(27);
-        title.setPadding(0, dp(10), 0, dp(12));
-        content.addView(title);
-        startupProgress = new ProgressBar(this);
-        startupProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        content.addView(startupProgress, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        return content;
     }
 
     private TextView overlayText() {
