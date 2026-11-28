@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -33,7 +34,8 @@ public final class LightTV extends Activity {
     // Keep the preferences file created by the previous launcher activity.
     private static final String PREFERENCES = "PlayerActivity";
     private static final long GUIDE_REFRESH_MS = 30 * 60 * 1000;
-    private static final long GUIDE_STARTUP_LIMIT_MS = 6000;
+    private static final long GUIDE_FALLBACK_AGE_MS = 24 * 60 * 60 * 1000;
+    private static final long GUIDE_STARTUP_LIMIT_MS = 1100;
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private List<Playlist.Channel> channels = Collections.emptyList();
@@ -47,6 +49,8 @@ public final class LightTV extends Activity {
     private TextView status;
     private LivePlayback playback;
     private boolean loading;
+    private boolean retryCachedPlaylist;
+    private long startupAt;
     private int channelIndex;
     private int sourceIndex;
     private int alternatives;
@@ -89,10 +93,12 @@ public final class LightTV extends Activity {
     protected void onStart() {
         super.onStart();
         initialPlayback = true;
+        startupAt = SystemClock.elapsedRealtime();
         if (channels.isEmpty() && !loading) loadChannels(true);
         playback = new LivePlayback(video, new LivePlayback.Events() {
             @Override
             public void visible() {
+                if (initialPlayback) logStartup("first playing frame");
                 initialPlayback = false;
                 playingChannel = channels.get(channelIndex);
                 status.setVisibility(View.GONE);
@@ -129,6 +135,7 @@ public final class LightTV extends Activity {
 
     private void loadChannels(boolean allowCache) {
         loading = true;
+        retryCachedPlaylist = false;
         status.setVisibility(View.GONE);
         loader.execute(() -> {
             Playlist result = allowCache ? playlistStore.cached() : null;
@@ -142,26 +149,30 @@ public final class LightTV extends Activity {
             } catch (IOException | IllegalArgumentException ignored) {
                 result = null;
             }
-            if (download != null) download.save();
             Playlist loaded = result;
-            GuideResult guide = loaded == null || loaded.channels.isEmpty() ? null : loadGuide(loaded);
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
-                    applyChannels(loaded, cached, guide);
+                    applyChannels(loaded, cached);
                 }
+            });
+            if (loaded == null || loaded.channels.isEmpty()) return;
+            if (download != null) download.save();
+            GuideResult guide = loadGuide(loaded);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) finishStartup(guide);
             });
         });
     }
 
-    private void applyChannels(Playlist loaded, boolean cached, GuideResult guide) {
-        loading = false;
+    private void applyChannels(Playlist loaded, boolean cached) {
         usingCachedPlaylist = cached;
         if (loaded == null || loaded.channels.isEmpty()) {
+            loading = false;
             showStatus(R.string.playlist_error);
             return;
         }
-        menu.setEpg(guide.epg, guide.anchor, guide.status);
-        if (!guide.sample.isEmpty()) menu.setGuideStatus(guide.status, guide.sample);
+        logStartup(cached ? "playlist cached" : "playlist downloaded");
+        menu.setEpg(Epg.EMPTY, 0, 0);
         channels = loaded.channels;
         menu.setChannels(channels);
         playingChannel = null;
@@ -177,6 +188,23 @@ public final class LightTV extends Activity {
         if (menu.getVisibility() == View.VISIBLE) openGuide();
     }
 
+    private void finishStartup(GuideResult guide) {
+        loading = false;
+        if (retryCachedPlaylist) {
+            usingCachedPlaylist = false;
+            loadChannels(false);
+            return;
+        }
+        menu.setEpg(guide.epg, guide.anchor, guide.status);
+        if (!guide.sample.isEmpty()) menu.setGuideStatus(guide.status, guide.sample);
+        logStartup("programme guide finished");
+        if (playback != null) playback.setStartupHold(false);
+    }
+
+    private void logStartup(String stage) {
+        Log.d("LightTV", stage + " at " + (SystemClock.elapsedRealtime() - startupAt) + " ms");
+    }
+
     private GuideResult loadGuide(Playlist current) {
         if (current.guideUrls.isEmpty()) {
             return new GuideResult(Epg.EMPTY, 0, R.string.no_guide_source, "");
@@ -185,6 +213,10 @@ public final class LightTV extends Activity {
         Epg closest = guideStore.cached(current, now, GUIDE_REFRESH_MS);
         long closestTime = closest == null ? 0 : closest.timelineAnchor(current.channels, now);
         if (closest != null && closestTime == now) return new GuideResult(closest, 0, 0, "");
+        if (closest == null) {
+            closest = guideStore.cached(current, now, GUIDE_FALLBACK_AGE_MS);
+            closestTime = closest == null ? 0 : closest.timelineAnchor(current.channels, now);
+        }
 
         int result = R.string.guide_download_failed;
         String sample = "";
@@ -195,7 +227,7 @@ public final class LightTV extends Activity {
             HttpURLConnection connection = null;
             try {
                 connection = (HttpURLConnection) address.toURL().openConnection();
-                int timeout = (int) Math.min(remaining, 2500);
+                int timeout = (int) Math.min(remaining, 550);
                 connection.setConnectTimeout(timeout);
                 connection.setReadTimeout(timeout);
                 connection.setRequestProperty("Accept-Encoding", "gzip");
@@ -226,7 +258,8 @@ public final class LightTV extends Activity {
                 if (connection != null) connection.disconnect();
             }
         }
-        return closest == null ? new GuideResult(Epg.EMPTY, 0, result, sample)
+        if (closest == null) return new GuideResult(Epg.EMPTY, 0, result, sample);
+        return closestTime == now ? new GuideResult(closest, 0, 0, "")
                 : new GuideResult(closest, closestTime, R.string.guide_other_date, "");
     }
 
@@ -245,6 +278,7 @@ public final class LightTV extends Activity {
     }
 
     private void selectChannel(int index) {
+        retryCachedPlaylist = false;
         channelIndex = wrap(index, channels.size());
         sourceIndex = 0;
         playSelectedSource();
@@ -259,6 +293,7 @@ public final class LightTV extends Activity {
         if (playback == null) return;
         Playlist.Channel channel = channels.get(channelIndex);
         status.setVisibility(View.GONE);
+        playback.setStartupHold(loading);
         playback.play(channel.sources.get(sourceIndex), PLAYLIST_URI);
     }
 
@@ -268,9 +303,12 @@ public final class LightTV extends Activity {
             moveSource(1);
             tune();
         } else {
-            if (usingCachedPlaylist && initialPlayback && !loading) {
-                usingCachedPlaylist = false;
-                loadChannels(false);
+            if (usingCachedPlaylist && initialPlayback) {
+                if (loading) retryCachedPlaylist = true;
+                else {
+                    usingCachedPlaylist = false;
+                    loadChannels(false);
+                }
                 return;
             }
             showStatus(message);
