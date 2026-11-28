@@ -13,7 +13,7 @@
         android:theme="@style/LightTvTheme"
         android:usesCleartextTraffic="true">
         <activity
-            android:name=".PlayerActivity"
+            android:name=".LightTV"
             android:label="LightTV"
             android:exported="true"
             android:screenOrientation="landscape">
@@ -26,5 +26,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity-alias
+            android:name=".PlayerActivity"
+            android:targetActivity=".LightTV"
+            android:label="LightTV"
+            android:exported="true" />
     </application>
 </manifest>

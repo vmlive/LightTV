@@ -16,7 +16,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 final class PlaylistStore {
-    private static final long CACHE_MAX_AGE_MS = 5 * 60 * 1000;
+    private static final long CACHE_MAX_AGE_MS = 15 * 60 * 1000;
     private static final int MAX_SIZE = 8 * 1024 * 1024;
     private final AtomicFile cache;
     private final URI configured;

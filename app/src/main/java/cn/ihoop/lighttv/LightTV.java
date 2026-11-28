@@ -29,8 +29,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-public final class PlayerActivity extends Activity {
+public final class LightTV extends Activity {
     private static final URI PLAYLIST_URI = URI.create(BuildConfig.PLAYLIST_URL);
+    // Keep the preferences file created by the previous launcher activity.
+    private static final String PREFERENCES = "PlayerActivity";
     private static final long GUIDE_REFRESH_MS = 30 * 60 * 1000;
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -99,7 +101,7 @@ public final class PlayerActivity extends Activity {
             public void visible() {
                 initialPlayback = false;
                 status.setVisibility(View.GONE);
-                getPreferences(MODE_PRIVATE).edit()
+                getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
                         .putString("channel", channels.get(channelIndex).key).apply();
             }
 
@@ -164,7 +166,7 @@ public final class PlayerActivity extends Activity {
         menu.setEpg(Epg.EMPTY, 0, loaded.guideUrls.isEmpty() ? R.string.no_guide_source : 0);
         channels = loaded.channels;
         menu.setChannels(channels);
-        String last = getPreferences(MODE_PRIVATE).getString("channel", "");
+        String last = getSharedPreferences(PREFERENCES, MODE_PRIVATE).getString("channel", "");
         int restored = 0;
         for (int i = 0; i < channels.size(); i++) {
             if (channels.get(i).key.equals(last)) {
