@@ -23,8 +23,8 @@ android {
         applicationId 'cn.ihoop.lighttv'
         minSdk 21
         targetSdk 35
-        versionCode 23
-        versionName '0.9.13'
+        versionCode 24
+        versionName '0.9.14'
         buildConfigField 'String', 'PLAYLIST_URL', '"' + playlistUri.toASCIIString() + '"'
     }
 

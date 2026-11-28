@@ -129,6 +129,18 @@ final class LivePlayback implements Player.Listener {
                         + " ms, " + sinceFirst + " ms after first frame");
             }
         }
+
+        @Override
+        public void onAudioUnderrun(EventTime event, int bufferSize, long bufferSizeMs,
+                long elapsedSinceLastFeedMs) {
+            if (firstPlayingAt < 0 || !isCurrent(event)) return;
+            long sinceFirst = SystemClock.elapsedRealtime() - firstPlayingAt;
+            if (sinceFirst <= 20000) {
+                Log.d("LightTV", "audio underrun at " + sinceFirst + " ms after first frame, "
+                        + "last audio feed " + elapsedSinceLastFeedMs + " ms ago, buffered="
+                        + player.getTotalBufferedDuration() + " ms");
+            }
+        }
     };
 
     LivePlayback(FrameLayout screen, Events events) {
@@ -232,7 +244,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     private void startTune(MediaItem item, MediaSource source, DecoderRetry retry) {
-        if (initialTune) buffers.startupUntilMs = SystemClock.elapsedRealtime() + 3000;
+        buffers.startupReserve = initialTune ? new StartupReserve() : null;
         activeUrl = URI.create(item.localConfiguration.uri.toString());
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
@@ -370,8 +382,11 @@ final class LivePlayback implements Player.Listener {
         firstPlayingAt = SystemClock.elapsedRealtime();
         Display display = screen.getDisplay();
         displayRefreshRate = display == null ? 0 : display.getRefreshRate();
+        if (initialTune) {
+            Log.d("LightTV", "startup first frame, buffered=" + player.getTotalBufferedDuration() + " ms");
+        }
         initialTune = false;
-        buffers.startupUntilMs = 0;
+        buffers.startupReserve = null;
         screen.removeCallbacks(firstFrameTimeout);
         events.visible();
     }
@@ -397,8 +412,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     private static final class StartupLoadControl extends DefaultLoadControl {
-        private static final long FIRST_BUFFER_US = 950_000;
-        private volatile long startupUntilMs;
+        private volatile StartupReserve startupReserve;
 
         StartupLoadControl() {
             super(new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
@@ -408,10 +422,24 @@ final class LivePlayback implements Player.Listener {
         @Override
         public boolean shouldStartPlayback(Parameters parameters) {
             if (!super.shouldStartPlayback(parameters)) return false;
-            if (parameters.rebuffering || SystemClock.elapsedRealtime() >= startupUntilMs) return true;
-            long target = parameters.targetLiveOffsetUs == C.TIME_UNSET
-                    ? FIRST_BUFFER_US : Math.min(FIRST_BUFFER_US, parameters.targetLiveOffsetUs / 2);
-            return parameters.bufferedDurationUs >= target;
+            StartupReserve reserve = startupReserve;
+            return reserve == null || parameters.rebuffering || reserve.canStart(
+                    parameters.bufferedDurationUs, parameters.targetLiveOffsetUs,
+                    SystemClock.elapsedRealtime());
+        }
+    }
+
+    static final class StartupReserve {
+        private static final long TARGET_US = 1_800_000;
+        private static final long EXTRA_WAIT_MS = 800;
+        private long deadlineMs = C.TIME_UNSET;
+
+        // Start the extra wait only when Media3 is ready to play with its regular buffer.
+        boolean canStart(long bufferedUs, long liveOffsetUs, long nowMs) {
+            long targetUs = liveOffsetUs == C.TIME_UNSET ? TARGET_US : Math.min(TARGET_US, liveOffsetUs / 2);
+            if (bufferedUs >= targetUs) return true;
+            if (deadlineMs == C.TIME_UNSET) deadlineMs = nowMs + EXTRA_WAIT_MS;
+            return nowMs >= deadlineMs;
         }
     }
 
