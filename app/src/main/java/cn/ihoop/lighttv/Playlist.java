@@ -20,11 +20,11 @@ final class Playlist {
             "(?:^|\\s)([\\w-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s]+))");
     private static final String DEFAULT_GROUP = "其他频道";
     final List<Channel> channels;
-    final URI epg;
+    final List<URI> guideUrls;
 
-    private Playlist(List<Channel> channels, URI epg) {
+    private Playlist(List<Channel> channels, Set<URI> guideUrls) {
         this.channels = channels;
-        this.epg = epg;
+        this.guideUrls = Collections.unmodifiableList(new ArrayList<>(guideUrls));
     }
 
     static final class Channel {
@@ -59,20 +59,22 @@ final class Playlist {
         String name = null;
         String group = DEFAULT_GROUP;
         URI logo = null;
-        URI epg = null;
+        Set<URI> guideUrls = new LinkedHashSet<>();
         String tvgId = null;
         String tvgName = null;
         BufferedReader reader = new BufferedReader(input);
         for (String line; (line = reader.readLine()) != null;) {
             line = line.replace("\uFEFF", "").trim();
-            if (line.startsWith("#EXT-X-")) return new Playlist(Collections.emptyList(), null);
-            if (line.startsWith("#EXTM3U") && epg == null) {
+            if (line.startsWith("#EXT-X-")) return new Playlist(Collections.emptyList(), Collections.emptySet());
+            if (line.startsWith("#EXTM3U")) {
                 Map<String, String> header = attributes(line);
                 for (String key : new String[]{"x-tvg-url", "url-tvg"}) {
                     String value = header.get(key);
                     if (value == null) continue;
-                    epg = httpUri(value, playlistUri, credentialUri);
-                    if (epg != null) break;
+                    for (String location : value.split(",\\s*(?=https?://|/)", 4)) {
+                        URI epg = httpUri(location.trim(), playlistUri, credentialUri);
+                        if (epg != null && guideUrls.size() < 4) guideUrls.add(epg);
+                    }
                 }
             } else if (line.startsWith("#EXTINF:")) {
                 int comma = titleSeparator(line);
@@ -119,10 +121,11 @@ final class Playlist {
                 channels.add(new Channel(groupEntry.getKey(), channel.getKey(), channel.getValue()));
             }
         }
-        if (epg == null && !channels.isEmpty() && playlistUri.getPath().endsWith("/playlist.m3u")) {
-            epg = httpUri("epg.xml", playlistUri, credentialUri);
+        if (!channels.isEmpty() && playlistUri.getPath().endsWith("/playlist.m3u")) {
+            guideUrls.add(httpUri("epg.xml", playlistUri, credentialUri));
+            guideUrls.add(httpUri("epg.xml.gz", playlistUri, credentialUri));
         }
-        return new Playlist(channels, epg);
+        return new Playlist(channels, guideUrls);
     }
 
     private static int titleSeparator(String line) {

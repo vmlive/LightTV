@@ -16,11 +16,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
 final class Epg {
     static final Epg EMPTY = new Epg();
     private static final long HOUR = 3600000L;
+    private static final Pattern TIME = Pattern.compile(
+            "^(\\d{14}|\\d{12})\\s*(?:(Z)|([+-]\\d{2}):?(\\d{2}))?$");
+    private static final Pattern SUFFIX = Pattern.compile("(?:超高清|高清|标清|fhd|uhd|hd|频道)$");
+    private static final Pattern SEPARATORS = Pattern.compile("[^\\p{L}\\p{N}+]");
     private final Map<String, List<Programme>> programmes = new HashMap<>();
     private final Map<String, String> displayNames = new HashMap<>();
 
@@ -42,13 +48,28 @@ final class Epg {
 
     List<Programme> forChannel(Playlist.Channel channel) {
         List<Programme> list = programmes.get(channel.tvgId);
+        if (list == null) list = programmes.get(displayNames.get(normalize(channel.tvgId)));
         if (list == null) list = programmes.get(displayNames.get(normalize(channel.tvgName)));
         if (list == null) list = programmes.get(displayNames.get(normalize(channel.name)));
         return list == null ? Collections.emptyList() : list;
     }
 
     private static String normalize(String name) {
-        return name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+        if (name == null) return "";
+        String key = SEPARATORS.matcher(name.toLowerCase(Locale.ROOT)).replaceAll("");
+        String shortened = SUFFIX.matcher(key).replaceFirst("");
+        return shortened.isEmpty() ? key : shortened;
+    }
+
+    boolean hasProgrammes() {
+        return !programmes.isEmpty();
+    }
+
+    boolean matches(List<Playlist.Channel> channels) {
+        for (Playlist.Channel channel : channels) {
+            if (!forChannel(channel).isEmpty()) return true;
+        }
+        return false;
     }
 
     static Epg parse(InputStream input, long now) throws IOException, XmlPullParserException {
@@ -56,7 +77,7 @@ final class Epg {
         buffer.mark(2);
         boolean gzip = buffer.read() == 0x1f && buffer.read() == 0x8b;
         buffer.reset();
-        try (InputStream xml = new LimitedInput(gzip ? new GZIPInputStream(buffer) : buffer, 32 * 1024 * 1024)) {
+        try (InputStream xml = new LimitedInput(gzip ? new GZIPInputStream(buffer) : buffer, 64 * 1024 * 1024)) {
             return readXml(xml, now);
         }
     }
@@ -82,7 +103,10 @@ final class Epg {
                     while (parser.next() != XmlPullParser.END_DOCUMENT && parser.getDepth() >= 3) {
                         if (parser.getEventType() == XmlPullParser.START_TAG && parser.getDepth() == 3
                                 && "display-name".equals(parser.getName())) {
-                            guide.displayNames.put(normalize(parser.nextText()), id);
+                            String alias = normalize(parser.nextText());
+                            if (!alias.isEmpty() && !guide.displayNames.containsKey(alias)) {
+                                guide.displayNames.put(alias, id);
+                            }
                         }
                     }
                 }
@@ -90,8 +114,8 @@ final class Epg {
                 String id = parser.getAttributeValue(null, "channel");
                 long start = readTime(time, parser.getAttributeValue(null, "start"));
                 long end = readTime(time, parser.getAttributeValue(null, "stop"));
-                if (id == null || start <= 0 || end <= start
-                        || end < now - 12 * HOUR || start > now + 36 * HOUR) continue;
+                if (id == null || start <= 0 || (end <= start ? start + HOUR : end) < now - 12 * HOUR
+                        || start > now + 36 * HOUR) continue;
                 String title = null;
                 while (parser.next() != XmlPullParser.END_DOCUMENT && parser.getDepth() >= 3) {
                     if (title == null && parser.getEventType() == XmlPullParser.START_TAG
@@ -111,18 +135,30 @@ final class Epg {
         }
         for (List<Programme> entries : guide.programmes.values()) {
             Collections.sort(entries, (first, second) -> Long.compare(first.start, second.start));
+            for (int index = 0; index < entries.size(); index++) {
+                Programme current = entries.get(index);
+                if (current.end > current.start) continue;
+                long end = current.start + HOUR / 2;
+                if (index + 1 < entries.size() && entries.get(index + 1).start > current.start) {
+                    end = entries.get(index + 1).start;
+                }
+                entries.set(index, new Programme(current.start, end, current.title));
+            }
+        }
+        for (String id : guide.programmes.keySet()) {
+            String alias = normalize(id);
+            if (!alias.isEmpty() && !guide.displayNames.containsKey(alias)) guide.displayNames.put(alias, id);
         }
         return guide;
     }
 
     private static long readTime(SimpleDateFormat format, String value) {
         if (value == null) return -1;
-        value = value.trim();
-        int space = value.indexOf(' ');
-        String date = space < 0 ? value : value.substring(0, space);
+        Matcher match = TIME.matcher(value.trim());
+        if (!match.matches()) return -1;
+        String date = match.group(1);
         if (date.length() == 12) date += "00";
-        if (date.length() != 14) return -1;
-        String zone = space < 0 ? "+0000" : value.substring(space + 1).trim();
+        String zone = match.group(3) == null ? "+0000" : match.group(3) + match.group(4);
         String timestamp = date + " " + zone;
         ParsePosition parsed = new ParsePosition(0);
         Date instant = format.parse(timestamp, parsed);

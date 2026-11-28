@@ -32,33 +32,29 @@ final class PairingServer extends NanoHTTPD {
 
     @Override
     public Response serve(IHTTPSession session) {
-        String authority = host + ":" + getListeningPort();
-        String origin = session.getHeaders().get("origin");
-        if (!authority.equals(session.getHeaders().get("host"))
-                || (origin != null && !("http://" + authority).equals(origin))) {
-            return page(Response.Status.FORBIDDEN, "请从电视二维码打开配对页面。");
-        }
-        if (!path.equals(session.getUri()) || session.getQueryParameterString() != null) {
+        // The one-time URL is the credential. Scanner webviews may send Origin: null
+        // or add tracking parameters. Neither changes the QR code's secret path.
+        if (!path.equals(session.getUri())) {
             return page(Response.Status.NOT_FOUND, "链接无效，请重新扫描电视端二维码。");
         }
         if (System.nanoTime() - deadline >= 0 || used.get()) {
             return page(Response.Status.GONE, "本次配对已结束，请回到电视重新扫码。");
         }
         if (session.getMethod() == Method.GET) {
-            return page(Response.Status.OK, "<form method='post'>"
+            return page(Response.Status.OK, "<form method='post' action='" + path + "'>"
                     + "<label for='url'>M3U 频道列表地址</label>"
                     + "<input id='url' name='url' type='url' placeholder='https://…' "
                     + "required maxlength='2048' autocapitalize='off' autocomplete='off'>"
                     + "<button>发送到电视</button></form>");
         }
         if (session.getMethod() != Method.POST) {
-            return page(Response.Status.METHOD_NOT_ALLOWED, "请从电视二维码打开配对页面。");
+            return page(Response.Status.METHOD_NOT_ALLOWED, "此配对链接需要用浏览器提交表单。");
         }
         try {
             String type = session.getHeaders().get("content-type");
             long length = Long.parseLong(session.getHeaders().get("content-length"));
             if (type == null || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/x-www-form-urlencoded")
-                    || length <= 0 || length > 8192) {
+                    || length <= 0 || length > 8192 || session.getQueryParameterString() != null) {
                 return page(Response.Status.BAD_REQUEST, "提交格式无效。");
             }
             session.parseBody(new HashMap<>());
@@ -99,7 +95,8 @@ final class PairingServer extends NanoHTTPD {
         response.addHeader("Cache-Control", "no-store");
         response.addHeader("Referrer-Policy", "no-referrer");
         response.addHeader("Content-Security-Policy",
-                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+                "default-src 'none'; style-src 'unsafe-inline'; form-action "
+                        + "http://" + host + ":" + getListeningPort() + "; frame-ancestors 'none'");
         response.addHeader("X-Content-Type-Options", "nosniff");
         return response;
     }

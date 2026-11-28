@@ -12,7 +12,6 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,21 +25,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import androidx.annotation.OptIn;
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.PlaybackException;
-import androidx.media3.common.Player;
-import androidx.media3.common.util.UnstableApi;
-import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.datasource.ResolvingDataSource;
-import androidx.media3.exoplayer.DefaultLoadControl;
-import androidx.media3.exoplayer.DefaultRenderersFactory;
-import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
-import androidx.media3.extractor.DefaultExtractorsFactory;
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
-import androidx.media3.ui.PlayerView;
 
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.WriterException;
@@ -63,7 +47,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-@OptIn(markerClass = UnstableApi.class)
 public final class PlayerActivity extends Activity {
     private static final String PLAYLIST_PREFERENCE = "playlist_url";
     private static final long GUIDE_REFRESH_MS = 30 * 60 * 1000;
@@ -72,7 +55,7 @@ public final class PlayerActivity extends Activity {
     private final ExecutorService guideLoader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private List<Playlist.Channel> channels = Collections.emptyList();
-    private volatile URI playlistUri;
+    private URI playlistUri;
     private Playlist playlist;
     private Future<?> playlistTask;
     private Future<?> guideTask;
@@ -85,10 +68,12 @@ public final class PlayerActivity extends Activity {
     private final Runnable pairingTimeout = () -> {
         if (pairingDialog != null) pairingDialog.dismiss();
     };
-    private PlayerView video;
+    private FrameLayout video;
     private ChannelMenu menu;
     private TextView status;
-    private ExoPlayer player;
+    private LivePlayback playback;
+    private int visibleChannel;
+    private int visibleSource;
     private boolean loading;
     private int channelIndex;
     private int sourceIndex;
@@ -104,9 +89,8 @@ public final class PlayerActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        video = new PlayerView(this);
-        video.setUseController(false);
-        video.setKeepContentOnPlayerReset(false);
+        video = new FrameLayout(this);
+        video.setFocusable(true);
         root.addView(video, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         video.setOnClickListener(view -> openMenuOrReload());
@@ -122,8 +106,7 @@ public final class PlayerActivity extends Activity {
             closeMenu();
             selectChannel(channels.indexOf(channel));
         }, this::openPairing);
-        int panelWidth = Math.min(dp(1000), getResources().getDisplayMetrics().widthPixels * 9 / 10);
-        root.addView(menu, new FrameLayout.LayoutParams(panelWidth, MATCH_PARENT, Gravity.START));
+        root.addView(menu, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         menu.setVisibility(View.GONE);
         setContentView(root);
     }
@@ -131,44 +114,18 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        DefaultHttpDataSource.Factory network = new DefaultHttpDataSource.Factory()
-                .setUserAgent("LightTV/" + BuildConfig.VERSION_NAME)
-                .setConnectTimeoutMs(8000)
-                .setReadTimeoutMs(12000);
-        DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
-                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
-        ResolvingDataSource.Factory authenticatedNetwork = new ResolvingDataSource.Factory(
-                network, request -> {
-                    try {
-                        URI url = URI.create(request.uri.toString());
-                        URI authenticated = Playlist.withServerToken(url, playlistUri);
-                        if (!url.equals(authenticated)) {
-                            return request.withUri(Uri.parse(authenticated.toASCIIString()));
-                        }
-                    } catch (IllegalArgumentException ignored) {
-                        // Let Media3 handle URIs that Java's URI parser does not accept.
-                    }
-                    return request;
-                });
-        player = new ExoPlayer.Builder(this, new DefaultRenderersFactory(this)
-                .setEnableDecoderFallback(true))
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(authenticatedNetwork, extractors))
-                .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(2500, 15000, 800, 1500).build())
-                .build();
-        video.setPlayer(player);
-        player.addListener(new Player.Listener() {
+        playback = new LivePlayback(video, new LivePlayback.Events() {
             @Override
-            public void onPlaybackStateChanged(int state) {
-                if (state == Player.STATE_READY) {
-                    status.setVisibility(View.GONE);
-                } else if (state == Player.STATE_ENDED) {
-                    tryNextSource();
-                }
+            public void visible() {
+                visibleChannel = channelIndex;
+                visibleSource = sourceIndex;
+                status.setVisibility(View.GONE);
+                getPreferences(MODE_PRIVATE).edit()
+                        .putString("channel", channels.get(visibleChannel).key).apply();
             }
 
             @Override
-            public void onPlayerError(PlaybackException error) {
+            public void failed() {
                 tryNextSource();
             }
         });
@@ -180,9 +137,8 @@ public final class PlayerActivity extends Activity {
     protected void onStop() {
         if (pairingDialog != null) pairingDialog.dismiss();
         closeMenu();
-        video.setPlayer(null);
-        player.release();
-        player = null;
+        playback.release();
+        playback = null;
         super.onStop();
     }
 
@@ -236,7 +192,7 @@ public final class PlayerActivity extends Activity {
         playlist = loaded;
         if (guideTask != null) guideTask.cancel(true);
         guideRequestedAt = -GUIDE_REFRESH_MS;
-        menu.setEpg(Epg.EMPTY);
+        menu.setEpg(Epg.EMPTY, R.string.no_guide_source);
         channels = loaded.channels;
         menu.setChannels(channels);
         String last = getPreferences(MODE_PRIVATE).getString("channel", "");
@@ -247,6 +203,7 @@ public final class PlayerActivity extends Activity {
                 break;
             }
         }
+        if (fromPhone && playback != null) playback.release();
         selectChannel(restored);
         if (fromPhone) closeMenu();
         else if (menu.getVisibility() == View.VISIBLE) menu.open(channels.get(channelIndex));
@@ -264,22 +221,43 @@ public final class PlayerActivity extends Activity {
     private void refreshGuide() {
         Playlist current = playlist;
         long now = SystemClock.elapsedRealtime();
-        if (current == null || current.epg == null || now - guideRequestedAt < GUIDE_REFRESH_MS) return;
+        if (current == null || current.guideUrls.isEmpty() || now - guideRequestedAt < GUIDE_REFRESH_MS) return;
         guideRequestedAt = now;
+        menu.setGuideStatus(R.string.guide_loading);
         guideTask = guideLoader.submit(() -> {
-            HttpURLConnection connection = null;
-            try {
-                connection = connect(current.epg);
-                try (InputStream input = connection.getInputStream()) {
-                    Epg guide = Epg.parse(input, System.currentTimeMillis());
-                    runOnUiThread(() -> {
-                        if (playlist == current && !isFinishing() && !isDestroyed()) menu.setEpg(guide);
-                    });
+            int result = R.string.guide_download_failed;
+            for (URI address : current.guideUrls) {
+                if (Thread.currentThread().isInterrupted()) return;
+                HttpURLConnection connection = null;
+                try {
+                    connection = connect(address);
+                    try (InputStream input = connection.getInputStream()) {
+                        Epg guide = Epg.parse(input, System.currentTimeMillis());
+                        if (guide.matches(current.channels)) {
+                            reportGuide(current, guide, R.string.no_guide);
+                            return;
+                        }
+                        if (guide.hasProgrammes()) result = R.string.guide_no_match;
+                        else if (result != R.string.guide_no_match) result = R.string.guide_empty;
+                    }
+                } catch (IOException | IllegalArgumentException | XmlPullParserException ignored) {
+                    // Try the next advertised or server-default XMLTV endpoint.
+                } finally {
+                    if (connection != null) connection.disconnect();
                 }
-            } catch (IOException | IllegalArgumentException | XmlPullParserException ignored) {
-                // The guide is optional. Keep the current schedule and retry when the menu reopens.
-            } finally {
-                if (connection != null) connection.disconnect();
+            }
+            reportGuide(current, null, result);
+        });
+    }
+
+    private void reportGuide(Playlist current, Epg guide, int result) {
+        runOnUiThread(() -> {
+            if (playlist != current || isFinishing() || isDestroyed()) return;
+            if (guide == null) {
+                guideRequestedAt = SystemClock.elapsedRealtime() - GUIDE_REFRESH_MS + 30000;
+                menu.setGuideStatus(result);
+            } else {
+                menu.setEpg(guide, result);
             }
         });
     }
@@ -287,8 +265,6 @@ public final class PlayerActivity extends Activity {
     private void selectChannel(int index) {
         channelIndex = wrap(index, channels.size());
         sourceIndex = 0;
-        Playlist.Channel channel = channels.get(channelIndex);
-        getPreferences(MODE_PRIVATE).edit().putString("channel", channel.key).apply();
         playSelectedSource();
     }
 
@@ -298,12 +274,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private void tune() {
-        if (player == null) return;
+        if (playback == null) return;
         Playlist.Channel channel = channels.get(channelIndex);
         status.setVisibility(View.GONE);
-        player.setMediaItem(MediaItem.fromUri(Uri.parse(channel.sources.get(sourceIndex).toASCIIString())));
-        player.prepare();
-        player.play();
+        playback.play(channel.sources.get(sourceIndex), playlistUri);
     }
 
     private void tryNextSource() {
@@ -311,6 +285,10 @@ public final class PlayerActivity extends Activity {
             alternatives--;
             moveSource(1);
             tune();
+        } else if (playback.hasPicture()) {
+            channelIndex = visibleChannel;
+            sourceIndex = visibleSource;
+            showStatus(R.string.switch_error);
         } else {
             showStatus(R.string.stream_error);
         }
@@ -330,7 +308,8 @@ public final class PlayerActivity extends Activity {
     }
 
     private void openGuide() {
-        menu.open(channels.isEmpty() ? null : channels.get(channelIndex));
+        menu.open(channels.isEmpty() ? null : channels.get(playback != null && playback.hasPicture()
+                ? visibleChannel : channelIndex));
         refreshGuide();
     }
 
@@ -424,7 +403,7 @@ public final class PlayerActivity extends Activity {
 
     private void showPairingResult(int message) {
         if (pairingStatus != null) pairingStatus.setText(message);
-        else if (player != null) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        else if (playback != null) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 
     @Override
@@ -436,6 +415,7 @@ public final class PlayerActivity extends Activity {
             return true;
         }
         if (menu.getVisibility() == View.VISIBLE) {
+            if (firstPress && menu.moveVertical(key)) return true;
             if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 if (firstPress) menu.moveHorizontal(key == KeyEvent.KEYCODE_DPAD_RIGHT);
                 return true;

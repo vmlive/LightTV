@@ -2,11 +2,14 @@ package cn.ihoop.lighttv;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -15,7 +18,6 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.bumptech.glide.Glide;
@@ -37,17 +39,23 @@ final class ChannelMenu extends LinearLayout {
 
     private final Map<String, List<Playlist.Channel>> grouped = new LinkedHashMap<>();
     private final ListView channels;
-    private final ListView schedule;
     private final ChannelRows channelRows;
-    private final ProgrammeRows programmeRows;
     private final RequestManager logos;
     private final Button groups;
     private final Button pairing;
     private final TextView scheduleTitle;
-    private final TextView scheduleEmpty;
+    private final TextView guideState;
+    private final LinearLayout clockRow;
     private final java.text.DateFormat clock;
     private final Runnable tick = this::refreshClock;
+    private static final long HALF_HOUR = 30 * 60 * 1000L;
+    private static final int SLOT_COUNT = 4;
+    private static final int CHANNEL_WIDTH = 190;
+
     private Epg epg = Epg.EMPTY;
+    private int guideStatus = R.string.no_guide_source;
+    private int slotOffset;
+    private long windowStart;
     private String shownGroup;
     private Playlist.Channel playing;
     private Playlist.Channel highlighted;
@@ -57,34 +65,38 @@ final class ChannelMenu extends LinearLayout {
         super(context);
         logos = Glide.with(context);
         clock = DateFormat.getTimeFormat(context);
-        setBackgroundColor(0x20101923);
+        setOrientation(VERTICAL);
+        setPadding(dp(16), dp(12), dp(16), dp(12));
+        setBackgroundColor(0xF0111D29);
         setClickable(true);
 
-        LinearLayout channelPane = pane(0xF014202C, 43);
-        groups = new Button(context);
-        groups.setAllCaps(false);
-        groups.setOnClickListener(view -> chooseGroup());
-        channelPane.addView(groups, new LayoutParams(LayoutParams.MATCH_PARENT, dp(50)));
-        channelRows = new ChannelRows();
-        channels = list(channelRows);
-        channelPane.addView(channels, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
-
-        LinearLayout schedulePane = pane(0xDD101923, 57);
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        groups = button(R.string.categories, this::chooseGroup);
+        header.addView(groups, new LayoutParams(dp(CHANNEL_WIDTH), dp(46)));
         scheduleTitle = text(context.getString(R.string.guide_title), 20, Color.WHITE);
-        header.addView(scheduleTitle, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
-        pairing = new Button(context);
-        pairing.setText(R.string.pair_action);
-        pairing.setAllCaps(false);
-        pairing.setOnClickListener(view -> openPairing.run());
-        header.addView(pairing, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
-        schedulePane.addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(50)));
-        scheduleEmpty = text("", 16, SECONDARY);
-        schedulePane.addView(scheduleEmpty, new LayoutParams(LayoutParams.MATCH_PARENT, dp(46)));
-        programmeRows = new ProgrammeRows();
-        schedule = list(programmeRows);
-        schedulePane.addView(schedule, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+        scheduleTitle.setPadding(dp(14), 0, dp(14), 0);
+        header.addView(scheduleTitle, new LayoutParams(0, dp(46), 1f));
+        pairing = button(R.string.pair_action, openPairing);
+        header.addView(pairing, new LayoutParams(dp(112), dp(46)));
+        addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(52)));
+
+        LinearLayout ruler = new LinearLayout(context);
+        ruler.setBackgroundColor(0xFF233545);
+        TextView channelHeading = text(context.getString(R.string.guide_channels), 15, SECONDARY);
+        channelHeading.setPadding(dp(10), 0, 0, 0);
+        ruler.addView(channelHeading, new LayoutParams(dp(CHANNEL_WIDTH), LayoutParams.MATCH_PARENT));
+        clockRow = new LinearLayout(context);
+        ruler.addView(clockRow, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+        addView(ruler, new LayoutParams(LayoutParams.MATCH_PARENT, dp(34)));
+
+        channelRows = new ChannelRows();
+        channels = list(channelRows);
+        addView(channels, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+        guideState = text("", 14, SECONDARY);
+        addView(guideState, new LayoutParams(LayoutParams.MATCH_PARENT, dp(28)));
+        TextView hints = text(context.getString(R.string.guide_keys), 13, SECONDARY);
+        addView(hints, new LayoutParams(LayoutParams.MATCH_PARENT, dp(22)));
 
         channels.setRecyclerListener(view -> logos.clear(((ChannelRow) view).logo));
         channels.setOnItemClickListener((parent, view, position, id) -> {
@@ -115,17 +127,24 @@ final class ChannelMenu extends LinearLayout {
         }
     }
 
-    void setEpg(Epg epg) {
+    void setEpg(Epg epg, int status) {
         this.epg = epg;
+        setGuideStatus(status);
         if (getVisibility() == VISIBLE) {
             channelRows.notifyDataSetChanged();
             showSchedule(highlighted);
         }
     }
 
+    void setGuideStatus(int status) {
+        guideStatus = status;
+        updateDetail();
+    }
+
     void open(Playlist.Channel current) {
         playing = current;
         now = System.currentTimeMillis();
+        slotOffset = 0;
         setVisibility(VISIBLE);
         if (current != null) {
             showGroup(current.group, current);
@@ -138,7 +157,7 @@ final class ChannelMenu extends LinearLayout {
             pairing.requestFocus();
         }
         removeCallbacks(tick);
-        postDelayed(tick, 30000);
+        refreshClock();
     }
 
     void close() {
@@ -148,22 +167,72 @@ final class ChannelMenu extends LinearLayout {
 
     private void refreshClock() {
         now = System.currentTimeMillis();
-        channelRows.notifyDataSetChanged();
-        programmeRows.notifyDataSetChanged();
+        updateWindow();
         postDelayed(tick, 30000);
     }
 
-    void moveHorizontal(boolean right) {
-        if (right) {
-            if (groups.hasFocus()) channels.requestFocus();
-            else if (channels.hasFocus() && programmeRows.getCount() > 0) schedule.requestFocus();
-            else pairing.requestFocus();
-        } else {
-            if (pairing.hasFocus() && programmeRows.getCount() > 0) schedule.requestFocus();
-            else if (schedule.hasFocus() || pairing.hasFocus()) {
-                if (channelRows.getCount() > 0) channels.requestFocus();
-            } else if (groups.isEnabled()) groups.requestFocus();
+    private void updateWindow() {
+        windowStart = now - now % HALF_HOUR + slotOffset * HALF_HOUR;
+        clockRow.removeAllViews();
+        for (int index = 0; index < SLOT_COUNT; index++) {
+            TextView time = text(clock.format(new Date(windowStart + index * HALF_HOUR)), 15, SECONDARY);
+            time.setPadding(dp(8), 0, 0, 0);
+            clockRow.addView(time, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
         }
+        channelRows.notifyDataSetChanged();
+        updateDetail();
+    }
+
+    void moveHorizontal(boolean right) {
+        if (pairing.hasFocus()) {
+            if (!right && groups.isEnabled()) groups.requestFocus();
+        } else if (groups.hasFocus()) {
+            if (right) pairing.requestFocus();
+        } else if (right || slotOffset > 0) {
+            slotOffset = Math.max(0, Math.min(68, slotOffset + (right ? 1 : -1)));
+            updateWindow();
+        } else if (groups.isEnabled()) {
+            groups.requestFocus();
+        }
+    }
+
+    boolean moveVertical(int key) {
+        if (key == KeyEvent.KEYCODE_DPAD_UP && channels.hasFocus()
+                && channels.getSelectedItemPosition() <= 0) {
+            pairing.requestFocus();
+            return true;
+        }
+        if (key == KeyEvent.KEYCODE_DPAD_DOWN && (groups.hasFocus() || pairing.hasFocus())
+                && channelRows.getCount() > 0) {
+            channels.requestFocus();
+            return true;
+        }
+        return false;
+    }
+
+    private Button button(int title, Runnable action) {
+        Button button = new Button(getContext());
+        button.setText(title);
+        button.setAllCaps(false);
+        button.setSingleLine();
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        int[] focus = {android.R.attr.state_focused};
+        StateListDrawable states = new StateListDrawable();
+        states.addState(focus, shape(0xFF9BF4E2, Color.WHITE));
+        states.addState(new int[0], shape(0xFF2B4255, 0xFF446176));
+        button.setBackground(states);
+        button.setTextColor(new ColorStateList(new int[][]{focus, new int[0]},
+                new int[]{0xFF102B29, Color.WHITE}));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    private GradientDrawable shape(int color, int border) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setStroke(dp(2), border);
+        background.setCornerRadius(dp(8));
+        return background;
     }
 
     private void chooseGroup() {
@@ -193,30 +262,24 @@ final class ChannelMenu extends LinearLayout {
 
     private void showSchedule(Playlist.Channel channel) {
         highlighted = channel;
-        scheduleTitle.setText(channel == null
-                ? getContext().getString(R.string.guide_title)
-                : getContext().getString(R.string.guide_channel, channel.name));
-        List<Epg.Programme> entries = channel == null
-                ? java.util.Collections.emptyList() : epg.forChannel(channel);
-        programmeRows.setNotifyOnChange(false);
-        programmeRows.clear();
-        programmeRows.addAll(entries);
-        programmeRows.notifyDataSetChanged();
-        scheduleEmpty.setText(R.string.no_guide);
-        scheduleEmpty.setVisibility(entries.isEmpty() ? VISIBLE : GONE);
-        if (entries.isEmpty() && schedule.hasFocus()) pairing.requestFocus();
-        int position = 0;
-        while (position < entries.size() && entries.get(position).end <= now) position++;
-        schedule.setSelection(Math.min(position, Math.max(0, entries.size() - 1)));
+        updateDetail();
     }
 
-    private LinearLayout pane(int color, int weight) {
-        LinearLayout pane = new LinearLayout(getContext());
-        pane.setOrientation(VERTICAL);
-        pane.setPadding(dp(14), dp(16), dp(14), dp(12));
-        pane.setBackgroundColor(color);
-        addView(pane, new LayoutParams(0, LayoutParams.MATCH_PARENT, weight));
-        return pane;
+    private void updateDetail() {
+        Epg.Programme selected = null;
+        if (highlighted != null) {
+            long target = slotOffset == 0 ? now : windowStart;
+            for (Epg.Programme entry : epg.forChannel(highlighted)) {
+                if (entry.end > target && entry.start < windowStart + SLOT_COUNT * HALF_HOUR) {
+                    selected = entry;
+                    break;
+                }
+            }
+        }
+        scheduleTitle.setText(highlighted == null ? getContext().getString(R.string.guide_title)
+                : selected == null ? highlighted.name : highlighted.name + "  ·  " + selected.title);
+        guideState.setText(guideStatus);
+        guideState.setVisibility(guideStatus != R.string.no_guide || selected == null ? VISIBLE : GONE);
     }
 
     private ListView list(ArrayAdapter<?> rows) {
@@ -256,19 +319,20 @@ final class ChannelMenu extends LinearLayout {
             ChannelRow row = convertView == null ? new ChannelRow() : (ChannelRow) convertView;
             Playlist.Channel channel = getItem(position);
             row.label.setText(channel == playing ? "▶ " + channel.name : channel.name);
-            Epg.Programme active = null;
+            row.programmes.removeAllViews();
+            long end = windowStart + SLOT_COUNT * HALF_HOUR;
+            long cursor = windowStart;
             for (Epg.Programme programme : epg.forChannel(channel)) {
-                if (programme.isOnAir(now)) {
-                    active = programme;
-                    break;
-                }
+                if (programme.end <= cursor) continue;
+                if (programme.start >= end) break;
+                long start = Math.max(cursor, programme.start);
+                if (start > cursor) row.addBlock("", start - cursor, false);
+                cursor = Math.min(end, programme.end);
+                row.addBlock(programme.title, cursor - start, programme.isOnAir(now));
             }
-            row.programme.setVisibility(active == null ? GONE : VISIBLE);
-            row.progress.setVisibility(active == null ? GONE : VISIBLE);
-            if (active != null) {
-                row.programme.setText(active.title);
-                row.progress.setProgress((int) ((now - active.start) * 100 / (active.end - active.start)));
-            }
+            if (cursor < end) row.addBlock(cursor == windowStart
+                    ? getContext().getString(R.string.no_guide) : "", end - cursor, false);
+
             logos.asBitmap()
                     .load(channel.logo == null ? null : channel.logo.toASCIIString())
                     .placeholder(R.drawable.channel_placeholder)
@@ -283,52 +347,35 @@ final class ChannelMenu extends LinearLayout {
     private final class ChannelRow extends LinearLayout {
         final ImageView logo;
         final TextView label;
-        final TextView programme;
-        final ProgressBar progress;
+        final LinearLayout programmes;
 
         ChannelRow() {
             super(ChannelMenu.this.getContext());
             setGravity(Gravity.CENTER_VERTICAL);
-            setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(62)));
-            setPadding(dp(8), 0, dp(12), 0);
+            setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(51)));
+            LinearLayout identity = new LinearLayout(getContext());
+            identity.setGravity(Gravity.CENTER_VERTICAL);
+            identity.setPadding(dp(8), 0, dp(8), 0);
+            addView(identity, new LayoutParams(dp(CHANNEL_WIDTH), LayoutParams.MATCH_PARENT));
             logo = new ImageView(getContext());
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LayoutParams logoParams = new LayoutParams(dp(46), dp(32));
-            logoParams.setMarginEnd(dp(10));
-            addView(logo, logoParams);
-
-            LinearLayout details = new LinearLayout(getContext());
-            details.setOrientation(VERTICAL);
-            addView(details, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-            label = text("", 17, Color.WHITE);
-            details.addView(label);
-            programme = text("", 13, LIVE);
-            details.addView(programme);
-            progress = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
-            progress.setProgressTintList(android.content.res.ColorStateList.valueOf(LIVE));
-            progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            details.addView(progress, new LayoutParams(LayoutParams.MATCH_PARENT, dp(4)));
-        }
-    }
-
-    private final class ProgrammeRows extends ArrayAdapter<Epg.Programme> {
-        ProgrammeRows() {
-            super(ChannelMenu.this.getContext(), android.R.layout.simple_list_item_1);
+            identity.addView(logo, new LayoutParams(dp(38), dp(27)));
+            label = text("", 16, Color.WHITE);
+            label.setPadding(dp(8), 0, 0, 0);
+            identity.addView(label, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+            programmes = new LinearLayout(getContext());
+            addView(programmes, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
         }
 
-        @Override
-        public View getView(int position, View convertView, ViewGroup parent) {
-            TextView row = (TextView) convertView;
-            if (row == null) {
-                row = text("", 16, Color.WHITE);
-                row.setPadding(dp(10), 0, dp(10), 0);
-                row.setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(42)));
-            }
-            Epg.Programme programme = getItem(position);
-            row.setText(clock.format(new Date(programme.start)) + "   " + programme.title);
-            row.setTextColor(programme.isOnAir(now) ? LIVE : SECONDARY);
-            return row;
+        void addBlock(String title, long duration, boolean live) {
+            if (duration <= 0) return;
+            TextView cell = text(title, 15, live ? LIVE : SECONDARY);
+            cell.setPadding(dp(7), 0, dp(3), 0);
+            cell.setBackgroundColor(live ? 0x79417270 : 0x232D4154);
+            LayoutParams params = new LayoutParams(0, LayoutParams.MATCH_PARENT, (float) duration);
+            params.setMargins(0, dp(2), dp(2), dp(2));
+            programmes.addView(cell, params);
         }
     }
 }

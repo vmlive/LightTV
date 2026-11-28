@@ -4,8 +4,14 @@
     <string name="categories">分组</string>
     <string name="group_label">分组 · %1$s</string>
     <string name="guide_title">节目单</string>
-    <string name="guide_channel">%1$s · 节目单</string>
-    <string name="no_guide">暂无节目数据</string>
+    <string name="guide_channels">频道</string>
+    <string name="guide_keys">左右浏览节目时段 · 上移至顶部可选扫码导入 · 确认播放</string>
+    <string name="no_guide">此时段暂无节目</string>
+    <string name="no_guide_source">频道列表未提供 EPG 地址</string>
+    <string name="guide_loading">正在读取节目单…</string>
+    <string name="guide_download_failed">节目单读取失败，请检查 rtp2httpd 的 EPG 地址和服务端缓存</string>
+    <string name="guide_no_match">已读取节目单，但节目与频道未匹配，请检查 M3U 的 tvg-id</string>
+    <string name="guide_empty">节目源没有当前日期的节目，请检查服务端 EPG 更新和电视时间</string>
     <string name="no_channels">暂无频道</string>
     <string name="pair_action">扫码导入</string>
     <string name="pair_instruction">请让手机与电视连接同一局域网。用手机扫描二维码，在打开的页面粘贴 M3U 地址。二维码有效期 5 分钟。</string>
@@ -16,4 +22,5 @@
     <string name="loading_channels">正在读取频道列表…</string>
     <string name="playlist_error">无法读取频道列表 · 按确认重试</string>
     <string name="stream_error">当前频道无法播放 · 按上下键换台或按确认打开列表</string>
+    <string name="switch_error">新频道或线路无法播放，已保留原画面</string>
 </resources>

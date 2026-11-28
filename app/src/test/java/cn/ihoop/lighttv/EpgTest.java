@@ -40,7 +40,7 @@ public final class EpgTest {
                 + "#EXTINF:-1 tvg-name=\"新闻频道\",名称匹配\n/alias.ts\n"
                 + "#EXTINF:-1,新闻频道\n/title.ts\n"
                 + "#EXTINF:-1,无节目频道\n/empty.ts\n");
-        assertEquals("http://tv.example:5140/epg.xml.gz?r2h-token=test", playlist.epg.toString());
+        assertEquals("http://tv.example:5140/epg.xml.gz?r2h-token=test", playlist.guideUrls.get(0).toString());
         List<Epg.Programme> entries = guide.forChannel(playlist.channels.get(0));
         assertEquals(2, entries.size());
         assertEquals("新闻 & 直播", entries.get(0).title);
@@ -55,11 +55,33 @@ public final class EpgTest {
     public void readsPlainXmlAndKeepsPrivateTokenOnConfiguredOrigin() throws Exception {
         Playlist playlist = playlist("#EXTM3U url-tvg=\"https://guide.example/guide.xml\"\n"
                 + "#EXTINF:-1 tvg-id=\"news\",新闻\n/news.ts\n");
-        assertEquals("https://guide.example/guide.xml", playlist.epg.toString());
+        assertEquals("https://guide.example/guide.xml", playlist.guideUrls.get(0).toString());
         String xml = "<tv><programme channel='news' start='202611280345' stop='202611280500'>"
                 + "<title>新闻</title></programme></tv>";
         Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), NOON);
         assertTrue(guide.forChannel(playlist.channels.get(0)).get(0).isOnAir(NOON));
+    }
+
+    @Test
+    public void matchesCctvAliasesAndInfersMissingStopFromNextProgramme() throws Exception {
+        Playlist playlist = playlist("#EXTM3U x-tvg-url=\"https://one.example/tv.xml, https://two.example/tv.xml.gz\"\n"
+                + "#EXTINF:-1,CCTV-5高清\n/normal.ts\n"
+                + "#EXTINF:-1,CCTV-5+ 高清\n/plus.ts\n");
+        assertEquals("https://two.example/tv.xml.gz", playlist.guideUrls.get(1).toString());
+        assertEquals("http://tv.example:5140/epg.xml?r2h-token=test", playlist.guideUrls.get(2).toString());
+        assertEquals("http://tv.example:5140/epg.xml.gz?r2h-token=test", playlist.guideUrls.get(3).toString());
+        String xml = "<tv><programme channel='CCTV5' start='20261128113000+08:00'>"
+                + "<title>体育新闻</title></programme>"
+                + "<programme channel='CCTV5' start='20261128130000 +0800' stop='20261128140000 +0800'>"
+                + "<title>比赛</title></programme>"
+                + "<programme channel='CCTV5+' start='20261128034500Z' stop='20261128050000Z'>"
+                + "<title>体育赛事</title></programme></tv>";
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), NOON);
+        List<Epg.Programme> normal = guide.forChannel(playlist.channels.get(0));
+        assertEquals(2, normal.size());
+        assertTrue(normal.get(0).isOnAir(NOON));
+        assertEquals(normal.get(1).start, normal.get(0).end);
+        assertEquals("体育赛事", guide.forChannel(playlist.channels.get(1)).get(0).title);
     }
 
     private static Playlist playlist(String input) throws Exception {
