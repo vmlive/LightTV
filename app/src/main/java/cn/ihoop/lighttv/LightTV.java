@@ -48,7 +48,6 @@ public final class LightTV extends Activity {
             }, "LightTV-EPG"));
     private final Runnable updateWhenReady = this::refreshWhenReady;
     private Playlist playlist;
-    private Playlist deferredPlaylist;
     private boolean backgroundStarted;
     private boolean guideAvailable;
     private boolean guideFresh;
@@ -109,13 +108,9 @@ public final class LightTV extends Activity {
         initialPlayback = true;
         backgroundStarted = false;
         foregroundRun++;
-        if (deferredPlaylist != null) {
-            Playlist latest = deferredPlaylist;
-            deferredPlaylist = null;
-            applyChannels(latest, false);
-        }
+        PlaylistStore.cancelStandbyRefresh();
         startupAt = SystemClock.elapsedRealtime();
-        if (channels.isEmpty() && !loading) loadChannels(true);
+        if (!loading) loadChannels(true);
         playback = new LivePlayback(video, new LivePlayback.Events() {
             @Override
             public void visible() {
@@ -130,10 +125,6 @@ public final class LightTV extends Activity {
                 tryNextSource(message);
             }
         });
-        if (!channels.isEmpty()) {
-            playSelectedSource();
-            prepareBackground();
-        }
     }
 
     @Override
@@ -145,8 +136,10 @@ public final class LightTV extends Activity {
             getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
                     .putString("channel", playingChannel.key).apply();
         }
+        boolean hadPlayback = playingChannel != null;
         playback.release();
         playback = null;
+        if (hadPlayback) playlistStore.refreshAfterPlayback();
         playingChannel = null;
         super.onStop();
     }
@@ -236,43 +229,7 @@ public final class LightTV extends Activity {
             return;
         }
         backgroundStarted = true;
-        int run = foregroundRun;
-        Playlist before = playlist;
-        loader.execute(() -> {
-            Playlist refreshed = fetchPlaylist();
-            if (refreshed != null && (!refreshed.channels.equals(before.channels)
-                    || !refreshed.guideUrls.equals(before.guideUrls))) playlistStore.save(refreshed);
-            else if (refreshed != null) playlistStore.migrateIfNeeded(before);
-            runOnUiThread(() -> {
-                if (!isCurrent(run, before)) return;
-                if (refreshed != null) mergePlaylist(refreshed);
-                refreshGuide(run, playlist);
-            });
-        });
-    }
-
-    private void mergePlaylist(Playlist refreshed) {
-        if (refreshed.channels.equals(channels) && refreshed.guideUrls.equals(playlist.guideUrls)) return;
-        Playlist.Channel current = channels.get(channelIndex);
-        URI source = current.sources.get(sourceIndex);
-        int index = refreshed.indexOf(current.key);
-        int newSource = index < 0 ? -1 : refreshed.channels.get(index).sources.indexOf(source);
-        if (newSource < 0) {
-            deferredPlaylist = refreshed;
-            return;
-        }
-        deferredPlaylist = null;
-        guideFresh = false;
-        playlist = refreshed;
-        channels = refreshed.channels;
-        channelIndex = index;
-        sourceIndex = newSource;
-        alternatives = Math.min(alternatives, channels.get(channelIndex).sources.size() - 1);
-        if (playingChannel != null) {
-            int playing = refreshed.indexOf(playingChannel.key);
-            if (playing >= 0) playingChannel = channels.get(playing);
-        }
-        menu.replaceChannels(channels, playingChannel);
+        refreshGuide(foregroundRun, playlist);
     }
 
     private void refreshGuide(int run, Playlist current) {
@@ -376,7 +333,7 @@ public final class LightTV extends Activity {
     }
 
     private void tune() {
-        if (playback == null) return;
+        if (playback == null || loading) return;
         Playlist.Channel channel = channels.get(channelIndex);
         status.setVisibility(View.GONE);
         playback.play(channel.sources.get(sourceIndex), PLAYLIST_URI);

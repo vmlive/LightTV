@@ -11,12 +11,20 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class PlaylistStore {
     private static final int MAX_SIZE = 8 * 1024 * 1024;
+    private static final long REFRESH_AGE_MS = 30 * 60 * 1000;
+    private static final Object CACHE_LOCK = new Object();
+    private static final ExecutorService REFRESHER = Executors.newSingleThreadExecutor();
+    private static final AtomicReference<Refresh> CURRENT_REFRESH = new AtomicReference<>();
     private final AtomicFile cache;
     private final AtomicFile legacy;
     private final URI configured;
@@ -28,8 +36,10 @@ final class PlaylistStore {
     }
 
     Playlist cached() {
-        Playlist snapshot = readCache(cache, true);
-        return snapshot == null ? readCache(legacy, false) : snapshot;
+        synchronized (CACHE_LOCK) {
+            Playlist snapshot = readCache(cache, true);
+            return snapshot == null ? readCache(legacy, false) : snapshot;
+        }
     }
 
     private Playlist readCache(AtomicFile file, boolean structured) {
@@ -45,14 +55,59 @@ final class PlaylistStore {
     }
 
     Playlist fetch() throws IOException {
+        return fetch(null);
+    }
+
+    private Playlist fetch(Refresh refresh) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) configured.toURL().openConnection();
-        connection.setConnectTimeout(5000);
-        connection.setReadTimeout(8000);
-        try (InputStream input = new LimitedInput(connection.getInputStream(), MAX_SIZE)) {
-            return parse(input, URI.create(connection.getURL().toString()));
+        connection.setConnectTimeout(refresh == null ? 5000 : 1800);
+        connection.setReadTimeout(refresh == null ? 8000 : 1800);
+        if (refresh != null) refresh.connection.set(connection);
+        try {
+            if (refresh != null && CURRENT_REFRESH.get() != refresh) throw new InterruptedIOException();
+            try (InputStream input = new LimitedInput(connection.getInputStream(), MAX_SIZE)) {
+                return parse(input, URI.create(connection.getURL().toString()));
+            }
         } finally {
-            connection.disconnect();
+            if (refresh == null || refresh.connection.compareAndSet(connection, null)) {
+                connection.disconnect();
+            }
         }
+    }
+
+    void refreshAfterPlayback() {
+        Refresh refresh = new Refresh();
+        if (!CURRENT_REFRESH.compareAndSet(null, refresh)) return;
+        REFRESHER.execute(() -> {
+            try {
+                if (CURRENT_REFRESH.get() != refresh) return;
+                long age = System.currentTimeMillis() - cache.getBaseFile().lastModified();
+                if (age >= 0 && age < REFRESH_AGE_MS) return;
+                Playlist latest = fetch(refresh);
+                if (latest.channels.isEmpty()) return;
+                synchronized (CACHE_LOCK) {
+                    if (CURRENT_REFRESH.get() == refresh) saveUnlocked(latest);
+                }
+            } catch (IOException | IllegalArgumentException ignored) {
+                // Keep the last good list when the standby refresh cannot complete.
+            } finally {
+                CURRENT_REFRESH.compareAndSet(refresh, null);
+            }
+        });
+    }
+
+    static void cancelStandbyRefresh() {
+        Refresh refresh = CURRENT_REFRESH.getAndSet(null);
+        if (refresh == null) return;
+        HttpURLConnection connection = refresh.connection.getAndSet(null);
+        if (connection != null) {
+            // Some Android HTTP implementations block while disconnecting.
+            new Thread(connection::disconnect, "LightTV-cancel-playlist").start();
+        }
+    }
+
+    private static final class Refresh {
+        final AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
     }
 
     private Playlist parse(InputStream input, URI resolved) throws IOException {
@@ -60,6 +115,12 @@ final class PlaylistStore {
     }
 
     void save(Playlist playlist) {
+        synchronized (CACHE_LOCK) {
+            saveUnlocked(playlist);
+        }
+    }
+
+    private void saveUnlocked(Playlist playlist) {
         if (playlist.channels.isEmpty()) return;
         FileOutputStream output = null;
         try {

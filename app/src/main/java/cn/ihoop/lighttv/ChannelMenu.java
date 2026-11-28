@@ -128,22 +128,6 @@ final class ChannelMenu extends LinearLayout {
         channelRows.notifyDataSetChanged();
     }
 
-    void replaceChannels(List<Playlist.Channel> playlist, Playlist.Channel current) {
-        String focused = highlighted == null ? null : highlighted.key;
-        playing = current;
-        setChannels(playlist);
-        if (getVisibility() != VISIBLE || playlist.isEmpty()) return;
-        int selected = Math.max(0, playlist.indexOf(current));
-        for (int index = 0; index < playlist.size(); index++) {
-            if (playlist.get(index).key.equals(focused)) {
-                selected = index;
-                break;
-            }
-        }
-        channels.setSelection(selected);
-        populateSchedule(playlist.get(selected));
-    }
-
     void setEpg(Epg guide, long anchor, int status) {
         epg = guide;
         guideAnchor = anchor;
