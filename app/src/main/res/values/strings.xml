@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LightTV</string>
+    <string name="retry">无法加载播放页面，按确认重试</string>
+</resources>

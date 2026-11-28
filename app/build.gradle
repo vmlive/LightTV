@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def playerUrl = providers.environmentVariable('LIGHTTV_PLAYER_URL')
+    .orElse('http://192.0.2.1:5140/player').get()
+def playerUri
+try {
+    playerUri = new URI(playerUrl)
+} catch (URISyntaxException ignored) {
+    throw new GradleException('LIGHTTV_PLAYER_URL 格式无效，请对查询参数中的特殊字符进行 URL 编码。')
+}
+if (!(playerUri.scheme in ['http', 'https']) || !playerUri.host || playerUri.rawUserInfo != null) {
+    throw new GradleException('LIGHTTV_PLAYER_URL 必须是有效的 HTTP 或 HTTPS 播放页面地址。')
+}
+
+android {
+    namespace 'cn.ihoop.lighttv'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'cn.ihoop.lighttv'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        buildConfigField 'String', 'PLAYER_URL', '"' + playerUri.toASCIIString() + '"'
+        manifestPlaceholders = [allowCleartext: (playerUri.scheme == 'http').toString()]
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
