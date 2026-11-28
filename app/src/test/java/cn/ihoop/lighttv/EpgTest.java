@@ -99,6 +99,40 @@ public final class EpgTest {
         assertFalse(programme.isOnAir(NOON));
     }
 
+    @Test
+    public void matchesPlaylistSubsetAgainstFullGuideWithDifferentNumbering() throws Exception {
+        Playlist list = playlist("#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"1\" tvg-name=\"CCTV-1高清\",CCTV-1高清\n/one.ts\n"
+                + "#EXTINF:-1 tvg-id=\"5\" tvg-name=\"CCTV-5高清\",CCTV-5高清\n/five.ts\n"
+                + "#EXTINF:-1 tvg-id=\"18\" tvg-name=\"CCTV-5+高清\",CCTV-5+高清\n/plus.ts\n"
+                + "#EXTINF:-1 tvg-id=\"265\" tvg-name=\"CCTV-16超高清\",CCTV-16超高清\n/sixteen.ts\n"
+                + "#EXTINF:-1 tvg-id=\"558\" tvg-name=\"CCTV-4K超高清\",CCTV-4K超高清\n/uhd.ts\n"
+                + "#EXTINF:-1 tvg-id=\"19\" tvg-name=\"CGTN\",CGTN\n/cgtn.ts\n"
+                + "#EXTINF:-1 tvg-id=\"20\",未收录频道\n/missing.ts\n");
+        String xml = "<tv><channel id='1'><display-name>山东卫视</display-name></channel>"
+                + "<channel id='20'><display-name>北京卫视</display-name></channel>"
+                + "<channel id='main'><display-name>中央电视台１台（综合）</display-name></channel>"
+                + "<channel id='plus'><display-name>央视体育赛事频道</display-name></channel>"
+                + "<channel id='empty'><display-name>CCTV-16 奥林匹克</display-name></channel>"
+                + "<channel id='olympic'><display-name>CCTV-16 奥林匹克</display-name></channel>"
+                + "<channel id='english'><display-name>CGTN 英文</display-name></channel>"
+                + programme("1", "无关节目") + programme("20", "同号其他频道")
+                + programme("main", "综合节目") + programme("CCTV5HD.cn", "体育节目")
+                + programme("plus", "赛事节目") + programme("olympic", "奥运节目")
+                + programme("央视４ＫＵＨＤ", "超高清节目") + programme("english", "国际新闻") + "</tv>";
+        Epg guide = Epg.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), list.channels);
+        String[] expected = {"综合节目", "体育节目", "赛事节目", "奥运节目", "超高清节目", "国际新闻"};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], guide.forChannel(list.channels.get(i)).get(0).title);
+        }
+        assertTrue(guide.forChannel(list.channels.get(6)).isEmpty());
+    }
+
+    private static String programme(String channel, String title) {
+        return "<programme channel='" + channel + "' start='20261128113000 +0800'"
+                + " stop='20261128133000 +0800'><title>" + title + "</title></programme>";
+    }
+
     private static Playlist playlist(String input) throws Exception {
         return Playlist.parse(new StringReader(input), LIST, LIST);
     }

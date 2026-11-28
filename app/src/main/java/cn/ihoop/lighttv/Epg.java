@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.text.ParsePosition;
+import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,13 +32,16 @@ final class Epg {
     private static final Pattern ISO_TIME = Pattern.compile(
             "^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2})(?::(\\d{2})(?:[.,]\\d+)?)?"
                     + "\\s*(?:Z|([+-]\\d{2}):?(\\d{2}))?$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SUFFIX = Pattern.compile("(?:超高清|高清|标清|fhd|uhd|hd|频道)$");
+    private static final Pattern SUFFIX = Pattern.compile("(?:(?:超高清|高清|标清|fhd|uhd|hd|频道))+$");
+    private static final Pattern DOMAIN = Pattern.compile("\\.(?:cn|china)$");
+    private static final Pattern NUMBER = Pattern.compile("[0-9]+");
     private static final Pattern SEPARATORS = Pattern.compile("[^\\p{L}\\p{N}+]");
-    private static final Pattern CCTV = Pattern.compile("^(?:cctv|央视)(1[0-7]|[1-9])(\\+?)"
-            + "(?:cn|综合|财经|综艺|中文国际|国际|体育赛事|体育|电影|国防军事|军事|电视剧|"
-            + "纪录|科教|戏曲|社会与法|新闻|少儿|音乐|奥林匹克|农业农村)?$");
+    private static final Pattern CCTV = Pattern.compile("^(?:cctv|央视|中央电视台)0?(1[0-7]|[1-9])(?:台)?(\\+?)"
+            + "(综合|财经|综艺|中文国际|国际|体育赛事|体育|电影|国防军事|军事|电视剧|"
+            + "纪录|记录|科教|戏曲|社会与法|新闻|少儿|音乐|奥林匹克|奥运|农业农村)?$");
     private final Map<String, List<Programme>> programmes = new HashMap<>();
-    private final Map<String, String> displayNames = new HashMap<>();
+    private final Map<String, List<String>> aliases = new HashMap<>();
+    private final Set<String> namedIds = new HashSet<>();
     private boolean unmatched;
 
     static final class Programme {
@@ -57,20 +61,53 @@ final class Epg {
     }
 
     List<Programme> forChannel(Playlist.Channel channel) {
-        List<Programme> list = programmes.get(channel.tvgId);
-        if (list == null) list = programmes.get(displayNames.get(normalize(channel.tvgId)));
-        if (list == null) list = programmes.get(displayNames.get(normalize(channel.tvgName)));
-        if (list == null) list = programmes.get(displayNames.get(normalize(channel.name)));
+        boolean numeric = channel.tvgId != null && NUMBER.matcher(channel.tvgId).matches();
+        List<Programme> list = numeric ? null : programmes.get(channel.tvgId);
+        if (list == null && !numeric) list = byName(channel.tvgId);
+        if (list == null) list = byName(channel.tvgName);
+        if (list == null) list = byName(channel.name);
+        // Numeric IDs in exported IPTV lists are often local numbering.
+        if (list == null && numeric && !namedIds.contains(channel.tvgId)) {
+            list = programmes.get(channel.tvgId);
+        }
         return list == null ? Collections.emptyList() : list;
+    }
+
+    private List<Programme> byName(String name) {
+        List<String> candidates = aliases.get(normalize(name));
+        if (candidates == null) return null;
+        for (String id : candidates) {
+            List<Programme> entries = programmes.get(id);
+            if (entries != null) return entries;
+        }
+        return null;
+    }
+
+    private void addAlias(String alias, String id) {
+        if (alias.isEmpty()) return;
+        List<String> candidates = aliases.get(alias);
+        if (candidates == null) {
+            candidates = new ArrayList<>();
+            aliases.put(alias, candidates);
+        }
+        if (!candidates.contains(id)) candidates.add(id);
     }
 
     private static String normalize(String name) {
         if (name == null) return "";
-        String key = SEPARATORS.matcher(name.toLowerCase(Locale.ROOT)).replaceAll("");
+        String key = Normalizer.normalize(name, Normalizer.Form.NFKC).trim().toLowerCase(Locale.ROOT);
+        key = DOMAIN.matcher(key).replaceFirst("");
+        key = SEPARATORS.matcher(key).replaceAll("");
         String shortened = SUFFIX.matcher(key).replaceFirst("");
         if (!shortened.isEmpty()) key = shortened;
+        if (key.matches("^(?:cctv|央视|中央电视台)4k(?:超高清)?$")) return "cctv4k";
+        if (key.matches("^(?:cgtn|中国国际电视台)(?:新闻)?(?:英语|英文)?$")) return "cgtn";
+        if (key.matches("^(?:cctv|央视|中央电视台)体育赛事$")) return "cctv5+";
         Matcher cctv = CCTV.matcher(key);
-        return cctv.matches() ? "cctv" + cctv.group(1) + cctv.group(2) : key;
+        if (!cctv.matches()) return key;
+        String number = cctv.group(1);
+        String plus = "5".equals(number) && "体育赛事".equals(cctv.group(3)) ? "+" : cctv.group(2);
+        return "cctv" + number + plus;
     }
 
     boolean hasProgrammes() {
@@ -145,9 +182,8 @@ final class Epg {
                         if (parser.getEventType() == XmlPullParser.START_TAG && parser.getDepth() == 3
                                 && "display-name".equals(parser.getName())) {
                             String alias = normalize(parser.nextText());
-                            if (!alias.isEmpty() && !guide.displayNames.containsKey(alias)) {
-                                guide.displayNames.put(alias, id);
-                            }
+                            if (!alias.isEmpty() && !alias.equals(normalize(id))) guide.namedIds.add(id);
+                            guide.addAlias(alias, id);
                             if (wanted.contains(alias)) accepted.add(id);
                         }
                     }
@@ -195,7 +231,7 @@ final class Epg {
         }
         for (String id : guide.programmes.keySet()) {
             String alias = normalize(id);
-            if (!alias.isEmpty() && !guide.displayNames.containsKey(alias)) guide.displayNames.put(alias, id);
+            guide.addAlias(alias, id);
         }
         return guide;
     }

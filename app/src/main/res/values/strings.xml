@@ -8,7 +8,7 @@
     <string name="programme_details">%1$s  ·  %2$s–%3$s</string>
     <string name="no_guide_source">频道列表未提供 EPG 地址</string>
     <string name="guide_download_failed">节目单读取失败，请检查 rtp2httpd 的 EPG 地址和服务端缓存</string>
-    <string name="guide_no_match">已读取节目单，但节目与频道未匹配，请检查 M3U 的 tvg-id</string>
+    <string name="guide_no_match">已读取节目单，但未找到与当前频道名称或 ID 对应的节目</string>
     <string name="guide_empty">节目源未提供可读取的时间与节目</string>
     <string name="guide_other_date">节目源未覆盖当前时段，已定位到最近有数据的日期</string>
     <string name="no_channels">暂无频道</string>
