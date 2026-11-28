@@ -8,12 +8,13 @@
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
         android:enableOnBackInvokedCallback="false"
-        android:icon="@drawable/tv_icon"
+        android:icon="@mipmap/tv_icon"
         android:label="LightTV"
         android:theme="@style/LightTvTheme"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".LightTV"
+            android:icon="@mipmap/tv_icon"
             android:label="LightTV"
             android:exported="true"
             android:screenOrientation="landscape">
@@ -29,6 +30,7 @@
         <activity-alias
             android:name=".PlayerActivity"
             android:targetActivity=".LightTV"
+            android:icon="@mipmap/tv_icon"
             android:label="LightTV"
             android:exported="true" />
     </application>

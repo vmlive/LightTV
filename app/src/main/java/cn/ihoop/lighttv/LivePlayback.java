@@ -193,7 +193,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     private void startTune(MediaItem item, MediaSource source, DecoderRetry retry) {
-        if (initialTune) buffers.startupUntilMs = SystemClock.elapsedRealtime() + 3500;
+        if (initialTune) buffers.startupUntilMs = SystemClock.elapsedRealtime() + 4500;
         activeUrl = URI.create(item.localConfiguration.uri.toString());
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
@@ -316,11 +316,6 @@ final class LivePlayback implements Player.Listener {
         events.visible();
     }
 
-    boolean hasGuideDownloadHeadroom() {
-        return firstFrame && !failed && pending == null && player.isPlaying()
-                && player.getTotalBufferedDuration() >= 3200;
-    }
-
     private void fail(int message) {
         if (failed) return;
         failed = true;
@@ -341,7 +336,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     private static final class StartupLoadControl extends DefaultLoadControl {
-        private static final long FIRST_BUFFER_US = 1_200_000;
+        private static final long FIRST_BUFFER_US = 2_000_000;
         private volatile long startupUntilMs;
 
         StartupLoadControl() {

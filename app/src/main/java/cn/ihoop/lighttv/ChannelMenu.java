@@ -3,6 +3,7 @@ package cn.ihoop.lighttv;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -11,6 +12,7 @@ import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.ImageView;
@@ -113,6 +115,9 @@ final class ChannelMenu extends LinearLayout {
             }
             @Override
             public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        schedule.setOnItemClickListener((parent, row, position, id) -> {
+            if (highlighted != null) selection.play(highlighted);
         });
     }
 
@@ -304,6 +309,14 @@ final class ChannelMenu extends LinearLayout {
             setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(62)));
             logo = new ImageView(getContext());
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(9));
+                }
+            });
+            logo.setClipToOutline(true);
+            logo.setBackgroundColor(0x332F5B8E);
             logo.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(logo, new LayoutParams(dp(48), dp(36)));
             LinearLayout labels = new LinearLayout(getContext());
@@ -329,31 +342,20 @@ final class ChannelMenu extends LinearLayout {
 
         @Override
         public View getView(int position, View recycled, ViewGroup parent) {
-            ProgrammeRow row = recycled == null ? new ProgrammeRow() : (ProgrammeRow) recycled;
+            TextView row = (TextView) recycled;
+            if (row == null) {
+                row = text("", 17, SECONDARY);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(40)));
+                row.setPadding(dp(10), 0, dp(8), 0);
+            }
             Epg.Programme programme = getItem(position);
-            row.title.setText(getContext().getString(R.string.schedule_row,
+            row.setText(getContext().getString(R.string.schedule_row,
                     clock.format(new Date(programme.start)), programme.title));
             boolean onAir = programme.isOnAir(now);
-            row.title.setTextColor(onAir ? LIVE : PRIMARY);
-            row.live.setVisibility(onAir && playing == highlighted ? VISIBLE : GONE);
+            row.setTextColor(onAir ? Color.WHITE : 0xFFBBCFEB);
+            row.setTypeface(Typeface.DEFAULT, onAir ? Typeface.BOLD : Typeface.NORMAL);
             return row;
-        }
-    }
-
-    private final class ProgrammeRow extends LinearLayout {
-        final TextView title;
-        final TextView live;
-
-        ProgrammeRow() {
-            super(ChannelMenu.this.getContext());
-            setGravity(Gravity.CENTER_VERTICAL);
-            setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(40)));
-            setPadding(dp(10), 0, dp(8), 0);
-            title = text("", 17, PRIMARY);
-            addView(title, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
-            live = text(getContext().getString(R.string.schedule_live), 14, LIVE);
-            live.setPadding(dp(6), 0, 0, 0);
-            addView(live, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
         }
     }
 }
