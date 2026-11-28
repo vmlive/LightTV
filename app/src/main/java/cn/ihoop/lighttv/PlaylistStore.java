@@ -62,34 +62,41 @@ final class PlaylistStore {
         HttpURLConnection connection = (HttpURLConnection) configured.toURL().openConnection();
         connection.setConnectTimeout(refresh == null ? 5000 : 1800);
         connection.setReadTimeout(refresh == null ? 8000 : 1800);
-        if (refresh != null) refresh.connection.set(connection);
+        if (refresh != null) refresh.attach(connection);
         try {
-            if (refresh != null && CURRENT_REFRESH.get() != refresh) throw new InterruptedIOException();
             try (InputStream input = new LimitedInput(connection.getInputStream(), MAX_SIZE)) {
                 return parse(input, URI.create(connection.getURL().toString()));
             }
         } finally {
-            if (refresh == null || refresh.connection.compareAndSet(connection, null)) {
-                connection.disconnect();
-            }
+            if (refresh == null) connection.disconnect();
+            else refresh.disconnect(connection);
         }
     }
 
-    void refreshAfterPlayback() {
+    void refreshAfterPlayback(Playlist current, GuideStore guideStore) {
         Refresh refresh = new Refresh();
         if (!CURRENT_REFRESH.compareAndSet(null, refresh)) return;
         REFRESHER.execute(() -> {
             try {
-                if (CURRENT_REFRESH.get() != refresh) return;
+                if (!refresh.isActive()) return;
+                Playlist next = current;
                 long age = System.currentTimeMillis() - cache.getBaseFile().lastModified();
-                if (age >= 0 && age < REFRESH_AGE_MS) return;
-                Playlist latest = fetch(refresh);
-                if (latest.channels.isEmpty()) return;
-                synchronized (CACHE_LOCK) {
-                    if (CURRENT_REFRESH.get() == refresh) saveUnlocked(latest);
+                if (age < 0 || age >= REFRESH_AGE_MS) {
+                    try {
+                        Playlist latest = fetch(refresh);
+                        if (!latest.channels.isEmpty() && refresh.isActive()) {
+                            synchronized (CACHE_LOCK) {
+                                if (refresh.isActive()) {
+                                    saveUnlocked(latest);
+                                    next = latest;
+                                }
+                            }
+                        }
+                    } catch (IOException | IllegalArgumentException ignored) {
+                        // Keep the last good list when the standby refresh cannot complete.
+                    }
                 }
-            } catch (IOException | IllegalArgumentException ignored) {
-                // Keep the last good list when the standby refresh cannot complete.
+                if (refresh.isActive()) guideStore.refresh(next, refresh);
             } finally {
                 CURRENT_REFRESH.compareAndSet(refresh, null);
             }
@@ -106,8 +113,24 @@ final class PlaylistStore {
         }
     }
 
-    private static final class Refresh {
+    static final class Refresh {
         final AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
+
+        boolean isActive() {
+            return CURRENT_REFRESH.get() == this && !Thread.currentThread().isInterrupted();
+        }
+
+        void attach(HttpURLConnection next) throws InterruptedIOException {
+            connection.set(next);
+            if (!isActive()) {
+                disconnect(next);
+                throw new InterruptedIOException("Standby refresh cancelled");
+            }
+        }
+
+        void disconnect(HttpURLConnection current) {
+            if (connection.compareAndSet(current, null)) current.disconnect();
+        }
     }
 
     private Playlist parse(InputStream input, URI resolved) throws IOException {

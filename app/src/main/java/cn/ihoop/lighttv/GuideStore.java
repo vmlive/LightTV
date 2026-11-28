@@ -12,12 +12,15 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
 final class GuideStore {
     private static final int CACHE_LIMIT = 16 * 1024 * 1024;
+    private static final long REFRESH_AGE_MS = 30 * 60 * 1000;
+    private static final Object CACHE_LOCK = new Object();
     private final AtomicFile cache;
     private final AtomicFile legacy;
 
@@ -27,8 +30,40 @@ final class GuideStore {
     }
 
     Cached cached(Playlist playlist, long now, long maxAge) {
-        Cached indexed = readCache(cache, true, playlist, now, maxAge);
-        return indexed == null ? readCache(legacy, false, playlist, now, maxAge) : indexed;
+        synchronized (CACHE_LOCK) {
+            Cached indexed = readCache(cache, true, playlist, now, maxAge);
+            return indexed == null ? readCache(legacy, false, playlist, now, maxAge) : indexed;
+        }
+    }
+
+    void refresh(Playlist playlist, PlaylistStore.Refresh refresh) {
+        long now = System.currentTimeMillis();
+        Cached recent = cached(playlist, now, REFRESH_AGE_MS);
+        if (recent != null && recent.epg.timelineAnchor(playlist.channels, now) == now) return;
+        for (URI address : playlist.guideUrls) {
+            if (!refresh.isActive()) return;
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) address.toURL().openConnection();
+                connection.setConnectTimeout(1800);
+                connection.setReadTimeout(2200);
+                connection.setRequestProperty("Accept-Encoding", "gzip");
+                refresh.attach(connection);
+                try (InputStream input = new GuideInput(connection.getInputStream(), refresh)) {
+                    Epg guide = Epg.parse(input, playlist.channels);
+                    if (guide.matches(playlist.channels)) {
+                        synchronized (CACHE_LOCK) {
+                            if (refresh.isActive()) save(address, guide, playlist);
+                        }
+                        return;
+                    }
+                }
+            } catch (IOException | IllegalArgumentException | XmlPullParserException ignored) {
+                // Try another guide source while the app is still out of playback.
+            } finally {
+                if (connection != null) refresh.disconnect(connection);
+            }
+        }
     }
 
     private Cached readCache(AtomicFile file, boolean indexed, Playlist playlist, long now, long maxAge) {

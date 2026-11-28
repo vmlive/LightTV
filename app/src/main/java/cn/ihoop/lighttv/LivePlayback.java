@@ -72,6 +72,8 @@ final class LivePlayback implements Player.Listener {
     private boolean firstFrame;
     private boolean frameRendered;
     private boolean failed;
+    private long firstPlayingAt = -1;
+    private long rebufferAt = -1;
     private String videoDecoder;
     private Format videoFormat;
     private volatile DecoderRetry decoderRetry;
@@ -93,6 +95,16 @@ final class LivePlayback implements Player.Listener {
             if (failed || firstFrame || !isCurrent(event)) return;
             frameRendered = true;
             reportPlayingFrame();
+        }
+
+        @Override
+        public void onDroppedVideoFrames(EventTime event, int count, long elapsedMs) {
+            if (firstPlayingAt < 0 || !isCurrent(event)) return;
+            long sinceFirst = SystemClock.elapsedRealtime() - firstPlayingAt;
+            if (sinceFirst <= 20000) {
+                Log.d("LightTV", "dropped video frames=" + count + " over " + elapsedMs
+                        + " ms, " + sinceFirst + " ms after first frame");
+            }
         }
     };
 
@@ -198,6 +210,8 @@ final class LivePlayback implements Player.Listener {
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
         frameRendered = false;
+        firstPlayingAt = -1;
+        rebufferAt = -1;
         failed = false;
         videoDecoder = null;
         videoFormat = null;
@@ -216,17 +230,15 @@ final class LivePlayback implements Player.Listener {
         }
     }
 
-    boolean hasBackgroundHeadroom() {
-        return firstFrame && !failed && pending == null && player.isPlaying()
-                && player.getTotalBufferedDuration() >= 3200;
-    }
-
     @Override
     public void onEvents(Player source, Player.Events changes) {
         if (failed || tuneId == null) return;
         if (pending != null) {
             if (source.getPlaybackState() != Player.STATE_READY) startPending(true);
             return;
+        }
+        if (firstFrame && changes.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+            logBufferingChange(source);
         }
         PlaybackException error = source.getPlayerError();
         if (error != null && changes.contains(Player.EVENT_PLAYER_ERROR)) {
@@ -244,6 +256,19 @@ final class LivePlayback implements Player.Listener {
             fail(R.string.stream_error);
         } else {
             reportPlayingFrame();
+        }
+    }
+
+    private void logBufferingChange(Player source) {
+        long now = SystemClock.elapsedRealtime();
+        if (source.getPlaybackState() == Player.STATE_BUFFERING && rebufferAt < 0
+                && now - firstPlayingAt <= 20000) {
+            rebufferAt = now;
+            Log.d("LightTV", "rebuffer at " + (now - firstPlayingAt)
+                    + " ms after first frame, buffered=" + source.getTotalBufferedDuration() + " ms");
+        } else if (source.getPlaybackState() == Player.STATE_READY && rebufferAt >= 0) {
+            Log.d("LightTV", "rebuffer ended after " + (now - rebufferAt) + " ms");
+            rebufferAt = -1;
         }
     }
 
@@ -315,6 +340,7 @@ final class LivePlayback implements Player.Listener {
     private void reportPlayingFrame() {
         if (failed || firstFrame || !frameRendered || !player.isPlaying()) return;
         firstFrame = true;
+        firstPlayingAt = SystemClock.elapsedRealtime();
         initialTune = false;
         buffers.startupUntilMs = 0;
         screen.removeCallbacks(firstFrameTimeout);
