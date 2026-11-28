@@ -1,6 +1,8 @@
 package cn.ihoop.lighttv;
 
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.widget.FrameLayout;
 
@@ -18,6 +20,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.preload.DefaultPreloadManager;
+import androidx.media3.exoplayer.source.preload.PreloadException;
+import androidx.media3.exoplayer.source.preload.PreloadManagerListener;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
@@ -35,12 +41,19 @@ final class LivePlayback implements Player.Listener {
     private final Events events;
     private final PlayerView view;
     private final ExoPlayer player;
-    private final SwitchFrame switchFrame;
+    private static final long SWITCH_BUDGET_MS = 300;
+    private static final long PRELOAD_DURATION_MS = 250;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final DefaultPreloadManager preloader;
+    private final Runnable tuneDeadline = () -> startPending(true);
+    private MediaItem pending;
+    private MediaItem managedActive;
+    private int nextTuneId;
     private volatile URI credential;
     private URI activeUrl;
     private static final long FIRST_FRAME_TIMEOUT_MS = 15000;
     private final Runnable firstFrameTimeout = () -> fail(R.string.first_frame_timeout);
-    private int tuneId;
+    private String tuneId;
     private boolean firstFrame;
     private boolean failed;
     private final AnalyticsListener videoEvents = new AnalyticsListener() {
@@ -49,10 +62,9 @@ final class LivePlayback implements Player.Listener {
             if (failed || firstFrame || event.windowIndex < 0
                     || event.windowIndex >= event.timeline.getWindowCount()) return;
             MediaItem item = event.timeline.getWindow(event.windowIndex, new Timeline.Window()).mediaItem;
-            if (!Integer.toString(tuneId).equals(item.mediaId)) return;
+            if (!item.mediaId.equals(tuneId)) return;
             firstFrame = true;
             screen.removeCallbacks(firstFrameTimeout);
-            switchFrame.clear();
             events.visible();
         }
     };
@@ -77,52 +89,103 @@ final class LivePlayback implements Player.Listener {
         });
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
-        player = new ExoPlayer.Builder(screen.getContext(),
-                new DefaultRenderersFactory(screen.getContext()).setEnableDecoderFallback(true))
+        DefaultPreloadManager.Builder builder = new DefaultPreloadManager.Builder(screen.getContext(),
+                index -> new DefaultPreloadManager.Status(
+                        DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, PRELOAD_DURATION_MS))
+                .setRenderersFactory(new DefaultRenderersFactory(screen.getContext()).setEnableDecoderFallback(true))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(network, extractors))
                 .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(8000, 25000, 650, 2500).build())
-                .build();
+                        .setBufferDurationsMs(8000, 25000, 650, 2500).build());
+        preloader = builder.build();
+        player = builder.buildExoPlayer();
+        preloader.addListener(new PreloadManagerListener() {
+            @Override
+            public void onCompleted(MediaItem item) {
+                if (item.equals(pending)) startPending(true);
+            }
+
+            @Override
+            public void onError(PreloadException error) {
+                if (error.mediaItem.equals(pending)) startPending(false);
+            }
+        });
         view = (PlayerView) LayoutInflater.from(screen.getContext())
                 .inflate(R.layout.live_video, screen, false);
         view.setFocusable(false);
         view.setKeepContentOnPlayerReset(true);
         view.setOnClickListener(ignored -> screen.performClick());
         screen.addView(view);
-        switchFrame = new SwitchFrame(screen);
         view.setPlayer(player);
         player.addListener(this);
         player.addAnalyticsListener(videoEvents);
     }
 
     void play(URI url, URI credential) {
-        if (firstFrame && !failed && !switchFrame.isWaiting() && url.equals(activeUrl)) {
+        cancelPending();
+        if (firstFrame && !failed && url.equals(activeUrl)) {
             events.visible();
             return;
         }
-        switchFrame.beforeTune(view.getVideoSurfaceView(), firstFrame && !failed,
-                () -> startTune(url, credential));
+        this.credential = credential;
+        MediaItem item = new MediaItem.Builder().setMediaId(Integer.toString(++nextTuneId))
+                .setUri(Uri.parse(url.toASCIIString())).build();
+        // Limit overlap to one requested stream while the current one is playing steadily.
+        if (firstFrame && !failed && player.isPlaying() && Playlist.sameOrigin(credential, url)) {
+            pending = item;
+            preloader.add(item, 0);
+            main.postDelayed(tuneDeadline, SWITCH_BUDGET_MS);
+            preloader.invalidate();
+        } else {
+            startTune(item, null);
+        }
     }
 
-    private void startTune(URI url, URI credential) {
-        activeUrl = url;
-        this.credential = credential;
+    private void startPending(boolean reuse) {
+        MediaItem item = pending;
+        if (item == null) return;
+        pending = null;
+        main.removeCallbacks(tuneDeadline);
+        MediaSource source = reuse ? preloader.getMediaSource(item) : null;
+        if (source == null) preloader.remove(item);
+        startTune(item, source);
+    }
+
+    private void cancelPending() {
+        main.removeCallbacks(tuneDeadline);
+        if (pending != null) {
+            MediaItem item = pending;
+            pending = null;
+            preloader.remove(item);
+            preloader.invalidate();
+        }
+    }
+
+    private void startTune(MediaItem item, MediaSource source) {
+        activeUrl = URI.create(item.localConfiguration.uri.toString());
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
         failed = false;
-        String id = Integer.toString(++tuneId);
-        player.setMediaItem(new MediaItem.Builder().setMediaId(id)
-                .setUri(Uri.parse(url.toASCIIString())).build());
+        tuneId = item.mediaId;
+        MediaItem previous = managedActive;
+        managedActive = source == null ? null : item;
+        if (source == null) player.setMediaItem(item);
+        else player.setMediaSource(source);
+        if (previous != null) preloader.remove(previous);
+        preloader.invalidate();
         player.prepare();
         player.play();
-        if (!failed && !firstFrame && Integer.toString(tuneId).equals(id)) {
+        if (!failed && !firstFrame && item.mediaId.equals(tuneId)) {
             screen.postDelayed(firstFrameTimeout, FIRST_FRAME_TIMEOUT_MS);
         }
     }
 
     @Override
     public void onEvents(Player source, Player.Events changes) {
-        if (failed || tuneId == 0 || switchFrame.isWaiting()) return;
+        if (failed || tuneId == null) return;
+        if (pending != null) {
+            if (source.getPlaybackState() != Player.STATE_READY) startPending(true);
+            return;
+        }
         PlaybackException error = source.getPlayerError();
         if (error != null && changes.contains(Player.EVENT_PLAYER_ERROR)) {
             int code = error.errorCode;
@@ -153,12 +216,9 @@ final class LivePlayback implements Player.Listener {
         player.removeAnalyticsListener(videoEvents);
         player.removeListener(this);
         view.setPlayer(null);
-        switchFrame.release();
+        cancelPending();
         screen.removeAllViews();
         player.release();
-    }
-
-    void clearTransition() {
-        switchFrame.clear();
+        preloader.release();
     }
 }

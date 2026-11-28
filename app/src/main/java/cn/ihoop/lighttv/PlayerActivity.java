@@ -268,7 +268,6 @@ public final class PlayerActivity extends Activity {
             moveSource(1);
             tune();
         } else {
-            playback.clearTransition();
             showStatus(message);
         }
     }

@@ -189,7 +189,7 @@ final class Playlist {
         return URI.create(value + (url.getRawQuery() == null ? "?" : "&") + token + fragment);
     }
 
-    private static boolean sameOrigin(URI first, URI second) {
+    static boolean sameOrigin(URI first, URI second) {
         return first.getScheme().equalsIgnoreCase(second.getScheme())
                 && first.getHost().equalsIgnoreCase(second.getHost())
                 && port(first) == port(second);
