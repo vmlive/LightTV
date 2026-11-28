@@ -3,11 +3,13 @@ package cn.ihoop.lighttv;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.widget.FrameLayout;
 
 import androidx.annotation.OptIn;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -32,6 +34,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager;
 import androidx.media3.exoplayer.source.preload.PreloadException;
 import androidx.media3.exoplayer.source.preload.PreloadManagerListener;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
@@ -55,6 +58,8 @@ final class LivePlayback implements Player.Listener {
     private static final long PRELOAD_DURATION_MS = 250;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final DefaultPreloadManager preloader;
+    private final StartupLoadControl buffers = new StartupLoadControl();
+    private boolean initialTune = true;
     private final Runnable tuneDeadline = () -> startPending(true);
     private MediaItem pending;
     private MediaItem managedActive;
@@ -118,8 +123,7 @@ final class LivePlayback implements Player.Listener {
                         .setEnableDecoderFallback(true)
                         .setMediaCodecSelector(this::getDecoderInfos))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(network, extractors))
-                .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(8000, 25000, 650, 2500).build());
+                .setLoadControl(buffers);
         preloader = builder.build();
         player = builder.buildExoPlayer();
         preloader.addListener(new PreloadManagerListener() {
@@ -189,6 +193,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     private void startTune(MediaItem item, MediaSource source, DecoderRetry retry) {
+        if (initialTune) buffers.startupUntilMs = SystemClock.elapsedRealtime() + 3500;
         activeUrl = URI.create(item.localConfiguration.uri.toString());
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
@@ -305,6 +310,8 @@ final class LivePlayback implements Player.Listener {
     private void reportPlayingFrame() {
         if (failed || firstFrame || !frameRendered || !player.isPlaying()) return;
         firstFrame = true;
+        initialTune = false;
+        buffers.startupUntilMs = 0;
         screen.removeCallbacks(firstFrameTimeout);
         events.visible();
     }
@@ -326,6 +333,25 @@ final class LivePlayback implements Player.Listener {
         screen.removeAllViews();
         player.release();
         preloader.release();
+    }
+
+    private static final class StartupLoadControl extends DefaultLoadControl {
+        private static final long FIRST_BUFFER_US = 1_500_000;
+        private volatile long startupUntilMs;
+
+        StartupLoadControl() {
+            super(new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+                    8000, 25000, 650, 2500, C.LENGTH_UNSET, false, 0, false);
+        }
+
+        @Override
+        public boolean shouldStartPlayback(Parameters parameters) {
+            if (!super.shouldStartPlayback(parameters)) return false;
+            if (parameters.rebuffering || SystemClock.elapsedRealtime() >= startupUntilMs) return true;
+            long target = parameters.targetLiveOffsetUs == C.TIME_UNSET
+                    ? FIRST_BUFFER_US : Math.min(FIRST_BUFFER_US, parameters.targetLiveOffsetUs / 2);
+            return parameters.bufferedDurationUs >= target;
+        }
     }
 
     private static final class DecoderRetry {

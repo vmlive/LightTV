@@ -30,9 +30,9 @@ final class ChannelMenu extends LinearLayout {
         void play(Playlist.Channel channel);
     }
 
-    private static final int PRIMARY = 0xFFF2F6FA;
-    private static final int SECONDARY = 0xFFD2DEE7;
-    private static final int LIVE = 0xFFA6EBDD;
+    private static final int PRIMARY = 0xFFF7FAFF;
+    private static final int SECONDARY = 0xFFDBE9FF;
+    private static final int LIVE = 0xFFB8DCFF;
 
     private final java.text.DateFormat clock;
     private final java.text.DateFormat date;
@@ -61,19 +61,19 @@ final class ChannelMenu extends LinearLayout {
         logos = Glide.with(context);
         setPadding(dp(18), dp(15), dp(18), dp(15));
         setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0x99070F19, 0x50070F19, 0x0C070F19}));
+                new int[]{0xA7081A35, 0x540D264B, 0x0F0D264B}));
         setClickable(true);
 
-        LinearLayout channelPane = pane(0xA9162634);
+        LinearLayout channelPane = pane(0xB8122D55);
         TextView channelTitle = text(context.getString(R.string.channel_list_title), 20, PRIMARY);
         channelTitle.setTypeface(null, Typeface.BOLD);
         channelTitle.setPadding(dp(12), 0, 0, 0);
-        channelPane.addView(channelTitle, new LayoutParams(LayoutParams.MATCH_PARENT, dp(43)));
+        channelPane.addView(channelTitle, new LayoutParams(LayoutParams.MATCH_PARENT, dp(46)));
         channelRows = new ChannelRows();
         channels = list(channelRows);
         channelPane.addView(channels, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout epgPane = pane(0xB00D1926);
+        LinearLayout epgPane = pane(0xBB0D2345);
         programmeTitle = text(context.getString(R.string.guide_title), 22, PRIMARY);
         programmeTitle.setTypeface(null, Typeface.BOLD);
         programmeTitle.setPadding(dp(10), 0, dp(8), 0);
@@ -214,6 +214,7 @@ final class ChannelMenu extends LinearLayout {
         GradientDrawable panel = new GradientDrawable();
         panel.setColor(color);
         panel.setCornerRadius(dp(14));
+        panel.setStroke(dp(1), 0x6483BAF4);
         pane.setBackground(panel);
         LayoutParams params = new LayoutParams(0, LayoutParams.MATCH_PARENT, getChildCount() == 0 ? 34f : 44f);
         params.setMarginEnd(dp(10));
@@ -227,8 +228,8 @@ final class ChannelMenu extends LinearLayout {
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
         GradientDrawable selection = new GradientDrawable();
-        selection.setColor(0xD434625F);
-        selection.setStroke(dp(2), LIVE);
+        selection.setColor(0xEB2165AD);
+        selection.setStroke(dp(2), PRIMARY);
         selection.setCornerRadius(dp(10));
         list.setSelector(selection);
         return list;

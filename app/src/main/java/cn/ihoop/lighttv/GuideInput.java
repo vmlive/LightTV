@@ -7,7 +7,7 @@ import java.io.InterruptedIOException;
 import java.util.concurrent.TimeUnit;
 
 final class GuideInput extends FilterInputStream {
-    private static final int BYTES_PER_SECOND = 160 * 1024;
+    private static final int BYTES_PER_SECOND = 96 * 1024;
     private long availableAt = System.nanoTime();
 
     GuideInput(InputStream input) {
