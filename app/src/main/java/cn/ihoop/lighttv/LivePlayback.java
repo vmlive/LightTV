@@ -1,10 +1,13 @@
 package cn.ihoop.lighttv;
 
+import android.content.Context;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.LayoutInflater;
 import android.widget.FrameLayout;
 
@@ -54,6 +57,7 @@ final class LivePlayback implements Player.Listener {
     private final Events events;
     private final PlayerView view;
     private final ExoPlayer player;
+    private final DisplayManager displays;
     private static final long SWITCH_BUDGET_MS = 300;
     private static final long PRELOAD_DURATION_MS = 250;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -74,6 +78,25 @@ final class LivePlayback implements Player.Listener {
     private boolean failed;
     private long firstPlayingAt = -1;
     private long rebufferAt = -1;
+    private float displayRefreshRate;
+    private final DisplayManager.DisplayListener displayEvents = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            Display display = screen.getDisplay();
+            if (display == null || display.getDisplayId() != displayId || firstPlayingAt < 0) return;
+            float nextRate = display.getRefreshRate();
+            if (nextRate == displayRefreshRate) return;
+            long sinceFirst = SystemClock.elapsedRealtime() - firstPlayingAt;
+            if (sinceFirst <= 20000) {
+                Log.d("LightTV", "display refresh " + displayRefreshRate + " -> " + nextRate
+                        + " Hz, " + sinceFirst + " ms after first frame");
+            }
+            displayRefreshRate = nextRate;
+        }
+    };
     private String videoDecoder;
     private Format videoFormat;
     private volatile DecoderRetry decoderRetry;
@@ -137,7 +160,9 @@ final class LivePlayback implements Player.Listener {
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(network, extractors))
                 .setLoadControl(buffers);
         preloader = builder.build();
-        player = builder.buildExoPlayer();
+        // Some TV firmware briefly interrupts output when the renderer requests a new display rate.
+        player = builder.buildExoPlayer(new ExoPlayer.Builder(screen.getContext())
+                .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF));
         preloader.addListener(new PreloadManagerListener() {
             @Override
             public void onCompleted(MediaItem item) {
@@ -158,6 +183,8 @@ final class LivePlayback implements Player.Listener {
         view.setPlayer(player);
         player.addListener(this);
         player.addAnalyticsListener(videoEvents);
+        displays = (DisplayManager) screen.getContext().getSystemService(Context.DISPLAY_SERVICE);
+        if (displays != null) displays.registerDisplayListener(displayEvents, main);
     }
 
     void play(URI url, URI credential) {
@@ -341,6 +368,8 @@ final class LivePlayback implements Player.Listener {
         if (failed || firstFrame || !frameRendered || !player.isPlaying()) return;
         firstFrame = true;
         firstPlayingAt = SystemClock.elapsedRealtime();
+        Display display = screen.getDisplay();
+        displayRefreshRate = display == null ? 0 : display.getRefreshRate();
         initialTune = false;
         buffers.startupUntilMs = 0;
         screen.removeCallbacks(firstFrameTimeout);
@@ -356,6 +385,7 @@ final class LivePlayback implements Player.Listener {
     }
 
     void release() {
+        if (displays != null) displays.unregisterDisplayListener(displayEvents);
         screen.removeCallbacks(firstFrameTimeout);
         player.removeAnalyticsListener(videoEvents);
         player.removeListener(this);
