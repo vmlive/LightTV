@@ -35,7 +35,9 @@ final class LivePlayback implements Player.Listener {
     private final Events events;
     private final PlayerView view;
     private final ExoPlayer player;
+    private final SwitchFrame switchFrame;
     private volatile URI credential;
+    private URI activeUrl;
     private static final long FIRST_FRAME_TIMEOUT_MS = 15000;
     private final Runnable firstFrameTimeout = () -> fail(R.string.first_frame_timeout);
     private int tuneId;
@@ -50,6 +52,7 @@ final class LivePlayback implements Player.Listener {
             if (!Integer.toString(tuneId).equals(item.mediaId)) return;
             firstFrame = true;
             screen.removeCallbacks(firstFrameTimeout);
+            switchFrame.clear();
             events.visible();
         }
     };
@@ -86,12 +89,23 @@ final class LivePlayback implements Player.Listener {
         view.setKeepContentOnPlayerReset(true);
         view.setOnClickListener(ignored -> screen.performClick());
         screen.addView(view);
+        switchFrame = new SwitchFrame(screen);
         view.setPlayer(player);
         player.addListener(this);
         player.addAnalyticsListener(videoEvents);
     }
 
     void play(URI url, URI credential) {
+        if (firstFrame && !failed && !switchFrame.isWaiting() && url.equals(activeUrl)) {
+            events.visible();
+            return;
+        }
+        switchFrame.beforeTune(view.getVideoSurfaceView(), firstFrame && !failed,
+                () -> startTune(url, credential));
+    }
+
+    private void startTune(URI url, URI credential) {
+        activeUrl = url;
         this.credential = credential;
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
@@ -108,7 +122,7 @@ final class LivePlayback implements Player.Listener {
 
     @Override
     public void onEvents(Player source, Player.Events changes) {
-        if (failed || tuneId == 0) return;
+        if (failed || tuneId == 0 || switchFrame.isWaiting()) return;
         PlaybackException error = source.getPlayerError();
         if (error != null && changes.contains(Player.EVENT_PLAYER_ERROR)) {
             int code = error.errorCode;
@@ -139,7 +153,12 @@ final class LivePlayback implements Player.Listener {
         player.removeAnalyticsListener(videoEvents);
         player.removeListener(this);
         view.setPlayer(null);
-        screen.removeView(view);
+        switchFrame.release();
+        screen.removeAllViews();
         player.release();
+    }
+
+    void clearTransition() {
+        switchFrame.clear();
     }
 }
