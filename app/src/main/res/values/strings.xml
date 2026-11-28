@@ -6,7 +6,5 @@
     <string name="menu_hint">方向键选择 · 确认播放 · 返回关闭</string>
     <string name="loading_channels">正在读取频道列表…</string>
     <string name="playlist_error">无法读取频道列表 · 按确认重试</string>
-    <string name="connecting">正在连接直播…</string>
     <string name="stream_error">当前频道无法播放 · 按上下键换台或按确认打开列表</string>
-    <string name="now_playing">%1$s    线路 %2$d/%3$d</string>
 </resources>

@@ -1,6 +1,7 @@
 package cn.ihoop.lighttv;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -71,6 +72,36 @@ public final class PlaylistTest {
     public void rejectsHlsSegmentPlaylistAsChannelList() throws Exception {
         assertTrue(parse("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,片段\npart.ts\n",
                 CONFIGURED).isEmpty());
+    }
+
+    @Test
+    public void picksUpRelativeLogoFromDuplicateChannel() throws Exception {
+        List<Playlist.Channel> channels = parse("#EXTINF:-1,新闻\n"
+                + "/stream1\n"
+                + "#EXTINF:-1 tvg-logo='logos/news, hd.png',新闻\n"
+                + "/stream2\n"
+                + "#EXTINF:-1 tvg-logo=\"https://cdn.example/replacement.png\",新闻\n"
+                + "/stream3\n", URI.create("http://tv.example:5140/moved/playlist.m3u"));
+        assertEquals(1, channels.size());
+        assertEquals(3, channels.get(0).sources.size());
+        assertEquals("http://tv.example:5140/moved/logos/news,%20hd.png?r2h-token=test%26value",
+                channels.get(0).logo.toString());
+    }
+
+    @Test
+    public void leavesExternalLogosUnauthenticatedAndIgnoresMissingOrUnsupportedLogos() throws Exception {
+        List<Playlist.Channel> channels = parse("#EXTINF:-1 TVG-LOGO=https://cdn.example/ch.png,新闻\n"
+                + "/stream1\n"
+                + "#EXTINF:-1 tvg-logo=\"file:///sdcard/ch.png\",体育\n"
+                + "/stream2\n"
+                + "#EXTINF:-1 tvg-logo=\"\",电影\n"
+                + "/stream3\n"
+                + "#EXTINF:-1,音乐\n"
+                + "/stream4\n", CONFIGURED);
+        assertEquals("https://cdn.example/ch.png", channels.get(0).logo.toString());
+        assertNull(channels.get(1).logo);
+        assertNull(channels.get(2).logo);
+        assertNull(channels.get(3).logo);
     }
 
     private static List<Playlist.Channel> parse(String playlist, URI responseUri)

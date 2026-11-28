@@ -9,9 +9,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestManager;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,13 +32,15 @@ final class ChannelMenu extends LinearLayout {
     private final ListView groups;
     private final ListView channels;
     private final Rows groupRows;
-    private final Rows channelRows;
+    private final ChannelRows channelRows;
+    private final RequestManager logos;
     private final TextView groupTitle;
     private String shownGroup;
     private Playlist.Channel playing;
 
     ChannelMenu(Context context, Selection selection) {
         super(context);
+        logos = Glide.with(context);
         setOrientation(VERTICAL);
         setPadding(dp(24), dp(22), dp(24), dp(14));
         setBackgroundColor(0xF5101923);
@@ -46,7 +52,7 @@ final class ChannelMenu extends LinearLayout {
         LinearLayout columns = new LinearLayout(context);
         addView(columns, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
         groupRows = new Rows();
-        channelRows = new Rows();
+        channelRows = new ChannelRows();
         groups = list(groupRows);
         channels = list(channelRows);
         groupTitle = text("", 15, 0xFFACC0D1);
@@ -75,7 +81,7 @@ final class ChannelMenu extends LinearLayout {
             focusChannels();
         });
         channels.setOnItemClickListener((parent, view, position, id) ->
-                selection.play(grouped.get(shownGroup).get(position)));
+                selection.play(channelRows.getItem(position)));
     }
 
     void setChannels(List<Playlist.Channel> playlist) {
@@ -120,12 +126,8 @@ final class ChannelMenu extends LinearLayout {
         if (name.equals(shownGroup)) return;
         shownGroup = name;
         groupTitle.setText(name);
-        List<String> names = new ArrayList<>();
-        for (Playlist.Channel channel : grouped.get(name)) {
-            names.add(channel == playing ? "▶  " + channel.name : channel.name);
-        }
         channelRows.clear();
-        channelRows.addAll(names);
+        channelRows.addAll(grouped.get(name));
     }
 
     private int dp(int value) {
@@ -140,7 +142,7 @@ final class ChannelMenu extends LinearLayout {
         return column;
     }
 
-    private ListView list(Rows rows) {
+    private ListView list(ArrayAdapter<?> rows) {
         ListView list = new ListView(getContext());
         list.setAdapter(rows);
         list.setDivider(null);
@@ -179,6 +181,49 @@ final class ChannelMenu extends LinearLayout {
             }
             row.setText(getItem(position));
             return row;
+        }
+    }
+
+    private final class ChannelRows extends ArrayAdapter<Playlist.Channel> {
+        ChannelRows() {
+            super(ChannelMenu.this.getContext(), android.R.layout.simple_list_item_1);
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            ChannelRow row = convertView == null ? new ChannelRow() : (ChannelRow) convertView;
+            Playlist.Channel channel = getItem(position);
+            row.label.setText(channel == playing ? "▶  " + channel.name : channel.name);
+            logos.asBitmap()
+                    .load(channel.logo == null ? null : channel.logo.toASCIIString())
+                    .placeholder(R.drawable.channel_placeholder)
+                    .fallback(R.drawable.channel_placeholder)
+                    .error(R.drawable.channel_placeholder)
+                    .fitCenter()
+                    .into(row.logo);
+            return row;
+        }
+    }
+
+    private final class ChannelRow extends LinearLayout {
+        final ImageView logo;
+        final TextView label;
+
+        ChannelRow() {
+            super(ChannelMenu.this.getContext());
+            setGravity(Gravity.CENTER_VERTICAL);
+            setLayoutParams(new ListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(44)));
+            setPadding(dp(8), 0, dp(8), 0);
+
+            logo = new ImageView(getContext());
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LayoutParams logoParams = new LayoutParams(dp(50), dp(28));
+            logoParams.setMarginEnd(dp(10));
+            addView(logo, logoParams);
+
+            label = text("", 17, Color.WHITE);
+            addView(label, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
         }
     }
 }

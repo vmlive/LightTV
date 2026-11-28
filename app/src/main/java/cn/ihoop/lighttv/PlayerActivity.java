@@ -7,7 +7,6 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -46,11 +45,9 @@ public final class PlayerActivity extends Activity {
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private List<Playlist.Channel> channels = Collections.emptyList();
-    private final Runnable hideInfo = () -> hideChannelInfo();
     private PlayerView video;
     private ChannelMenu menu;
     private TextView status;
-    private TextView info;
     private ExoPlayer player;
     private boolean loading;
     private int channelIndex;
@@ -70,15 +67,6 @@ public final class PlayerActivity extends Activity {
         root.addView(video, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         video.setOnClickListener(view -> openMenuOrReload());
-
-        info = overlayText();
-        info.setSingleLine();
-        info.setEllipsize(TextUtils.TruncateAt.END);
-        info.setMaxWidth(getResources().getDisplayMetrics().widthPixels / 2);
-        FrameLayout.LayoutParams infoParams = new FrameLayout.LayoutParams(
-                WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP | Gravity.END);
-        infoParams.setMargins(dp(24), dp(24), dp(24), 0);
-        root.addView(info, infoParams);
 
         status = overlayText();
         status.setOnClickListener(view -> openMenuOrReload());
@@ -101,7 +89,7 @@ public final class PlayerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         DefaultHttpDataSource.Factory network = new DefaultHttpDataSource.Factory()
-                .setUserAgent("LightTV/0.2")
+                .setUserAgent("LightTV/" + BuildConfig.VERSION_NAME)
                 .setConnectTimeoutMs(8000)
                 .setReadTimeoutMs(12000);
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
@@ -151,8 +139,6 @@ public final class PlayerActivity extends Activity {
         video.setPlayer(null);
         player.release();
         player = null;
-        info.removeCallbacks(hideInfo);
-        hideChannelInfo();
         super.onStop();
     }
 
@@ -223,12 +209,7 @@ public final class PlayerActivity extends Activity {
     private void tune() {
         if (player == null) return;
         Playlist.Channel channel = channels.get(channelIndex);
-        info.setText(getString(R.string.now_playing, channel.name, sourceIndex + 1,
-                channel.sources.size()));
-        info.setVisibility(View.VISIBLE);
-        info.removeCallbacks(hideInfo);
-        info.postDelayed(hideInfo, 3200);
-        showStatus(R.string.connecting);
+        status.setVisibility(View.GONE);
         player.setMediaItem(MediaItem.fromUri(Uri.parse(channel.sources.get(sourceIndex).toASCIIString())));
         player.prepare();
         player.play();
@@ -318,10 +299,6 @@ public final class PlayerActivity extends Activity {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         }
-    }
-
-    private void hideChannelInfo() {
-        info.setVisibility(View.GONE);
     }
 
     private void showStatus(int text) {
