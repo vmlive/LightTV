@@ -1,40 +1,43 @@
 # LightTV
 
-LightTV 是一个免配置的 Android 电视直播播放器。安装后打开应用，即可加载打包时指定的 rtp2httpd M3U 频道列表，使用 Android Media3 原生全屏播放。首次启动自动播放首个频道，之后记住上次观看的频道。
+LightTV 是一款 Android 电视直播播放器。应用内置默认的 rtp2httpd M3U 地址，可直接启动，也可用手机扫码更换频道列表。
 
-## 遥控器操作
+## 遥控器
 
-| 按键 | 全屏播放 | 频道列表 |
+| 按键 | 全屏播放 | 频道与节目单 |
 | --- | --- | --- |
-| 确认 / OK | 打开频道列表 | 确认分组或播放频道 |
-| 上 / 下 | 上一个 / 下一个频道 | 浏览当前列 |
-| 左 / 右 | 切换线路 | 在分组和频道两列之间切换 |
-| 返回 | 退出应用 | 关闭频道列表 |
+| 左 | 打开叠加在直播画面上的频道列表和节目单 | 移回左侧，或选中分组按钮 |
+| 右 | 切换下一条线路 | 移到节目单，再移到「扫码导入」 |
+| 上 / 下 | 上一个 / 下一个频道 | 浏览频道或节目 |
+| 确认 | 打开频道列表。列表读取失败时重试 | 播放频道，或按下当前按钮 |
+| 返回 | 退出应用 | 关闭叠层 |
+| 菜单 | 直接打开扫码导入 | 直接打开扫码导入 |
 
-同一分组内的同名频道和 rtp2httpd 标记的多线路会合并显示。频道列表读取 M3U 中的 `tvg-logo`，缺少台标或图片加载失败时显示电视图标。全屏换台时只显示画面，当前频道的线路全部失败时才提示播放错误。列表加载失败时，按确认键重新读取。
+左侧频道列表显示台标、正在播出的节目和播出进度，右侧节目单随频道焦点更新。用左键移到分组按钮，再按确认键选择分组。移动焦点浏览节目时，当前直播会继续播放。
 
-## 构建
+EPG 优先读取 M3U 文件头的 `x-tvg-url` 或 `url-tvg`。对于未声明 EPG 的 `playlist.m3u`，会尝试同目录下的 `epg.xml`。支持 XMLTV 和 gzip 压缩的 XMLTV。按 `tvg-id` 匹配节目，也可使用 `tvg-name` 或频道名匹配 XMLTV 的显示名称。缺少 EPG 或加载失败时，频道仍可播放。节目时间使用电视的时区。
 
-需要 JDK 17 或 21、Android SDK Platform 35 和 Build-Tools 35.0.0。Gradle 8.9 Wrapper 会校验下载的 Gradle 分发包。依赖首次下载需要联网。
+## 手机扫码导入
 
-在 Bash 中从仓库根目录运行以下命令，在提示处粘贴完整的 M3U 地址。如果服务器启用了鉴权，在地址中保留 `r2h-token` 查询参数。
+1. 将手机和电视接到同一局域网。在电视按左键打开叠层，按右键移动到「扫码导入」，按确认键显示二维码。
+2. 用手机相机扫描电视二维码。如果扫描工具未打开网页，就在手机浏览器打开扫描到的地址。在网页粘贴完整的 M3U URL，点击「发送到电视」。
+3. 电视读取成功后应用并保存新列表。验证失败时保留原列表，重新打开扫码页即可再次提交。
+
+二维码是电视临时开启的局域网配对入口，单次使用，5 分钟后失效。手机网页和电视之间使用局域网 HTTP，请在可信局域网使用。配对页不经过第三方服务。访客 Wi-Fi 隔离可能阻止手机访问电视。
+
+## 构建与验证
+
+需要 JDK 17 或 21、Android SDK Platform 35 和 Build-Tools 35.0.0。首次构建需要联网下载 Gradle 和依赖。在 Bash 中从仓库根目录运行以下命令，在提示处粘贴默认的 M3U 地址，包含服务器所需的查询参数。
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
-read -rs -p '输入 M3U 频道列表 URL: ' LIGHTTV_PLAYLIST_URL
+read -rs -p '输入默认 M3U 地址: ' LIGHTTV_PLAYLIST_URL
 echo
 export LIGHTTV_PLAYLIST_URL
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 unset LIGHTTV_PLAYLIST_URL
 ```
 
-调试签名 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。最低安装版本为 Android 5.0（API 21）。复制到电视后安装，或连接 ADB 后执行 `adb install -r app/build/outputs/apk/debug/app-debug.apk`。从旧版覆盖安装时需要使用相同的签名密钥。
+调试签名 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，支持 Android 5.0（API 21）及以上。可复制到电视安装，或执行 `adb install -r app/build/outputs/apk/debug/app-debug.apk`。覆盖安装需要相同的签名证书。
 
-该版本读取 `/playlist.m3u`，频道、分组和流地址由服务器维护。未设置 `LIGHTTV_PLAYLIST_URL` 时，构建使用文档示例地址 `http://192.0.2.1:5140/playlist.m3u`。打包进 APK 的访问令牌可被提取，请私下分发含令牌的安装包。
-
-## 开发与验证
-
-- `Playlist.java` 解析 M3U 分组、相对地址、台标和多线路。配置中的 rtp2httpd 令牌仅自动附加给同协议、同主机和同端口的流地址和台标地址。
-- `PlayerActivity.java` 控制 Media3 ExoPlayer、遥控器、线路回退和频道记忆。`ChannelMenu.java` 提供双栏频道界面，用 Glide 加载并缓存台标。服务端可提供 PNG、JPEG 或 WebP 等位图。
-- 播放器支持常见 HTTP MPEG-TS 和 HLS 直播。实际解码取决于电视硬件及流的编码。使用 HTTPS 列表时，请提供 HTTPS 线路。HTTP 列表会启用明文流量。
-- 使用 `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 运行构建、M3U 单元测试和 Android Lint。真机验证时，从电视主屏启动应用，测试自动播放、两列焦点、换台、线路失败后回退，以及重启后恢复频道。
+未设置默认地址时，构建使用文档示例地址，可在电视上通过扫码设置实际地址。打包令牌可从 APK 提取，请私下分发含令牌的包。真机验证时请检查遥控器焦点、节目时间、手机扫码、无效列表回退和重启后恢复。

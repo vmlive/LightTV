@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LightTV</string>
-    <string name="channel_menu">直播频道</string>
     <string name="categories">分组</string>
-    <string name="menu_hint">方向键选择 · 确认播放 · 返回关闭</string>
+    <string name="group_label">分组 · %1$s</string>
+    <string name="guide_title">节目单</string>
+    <string name="guide_channel">%1$s · 节目单</string>
+    <string name="no_guide">暂无节目数据</string>
+    <string name="no_channels">暂无频道</string>
+    <string name="pair_action">扫码导入</string>
+    <string name="pair_instruction">请让手机与电视连接同一局域网。用手机扫描二维码，在打开的页面粘贴 M3U 地址。二维码有效期 5 分钟。</string>
+    <string name="pair_no_network">无法开启扫码导入，请确认电视已连接局域网</string>
+    <string name="pair_checking">正在验证手机发送的频道列表…</string>
+    <string name="pair_failed">无法读取新频道列表，已保留原设置。请关闭后重新扫码。</string>
+    <string name="pair_applied">新频道列表已应用，按确认返回观看</string>
     <string name="loading_channels">正在读取频道列表…</string>
     <string name="playlist_error">无法读取频道列表 · 按确认重试</string>
     <string name="stream_error">当前频道无法播放 · 按上下键换台或按确认打开列表</string>

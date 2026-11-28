@@ -16,55 +16,78 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class Playlist {
-    private static final Pattern GROUP = Pattern.compile(
-            "(?:^|\\s)group-title=\"([^\"]*)\"", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LOGO = Pattern.compile(
-            "(?:^|\\s)tvg-logo\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s]+))",
-            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ATTRIBUTE = Pattern.compile(
+            "(?:^|\\s)([\\w-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s]+))");
     private static final String DEFAULT_GROUP = "其他频道";
+    final List<Channel> channels;
+    final URI epg;
+
+    private Playlist(List<Channel> channels, URI epg) {
+        this.channels = channels;
+        this.epg = epg;
+    }
 
     static final class Channel {
         final String group;
         final String name;
         final String key;
+        final String tvgId;
+        final String tvgName;
         final URI logo;
         final List<URI> sources;
 
-        Channel(String group, String name, URI logo, Set<URI> sources) {
+        Channel(String group, String name, Entry entry) {
             this.group = group;
             this.name = name;
             this.key = group + "\n" + name;
-            this.logo = logo;
-            this.sources = Collections.unmodifiableList(new ArrayList<>(sources));
+            this.tvgId = entry.tvgId;
+            this.tvgName = entry.tvgName;
+            this.logo = entry.logo;
+            this.sources = Collections.unmodifiableList(new ArrayList<>(entry.sources));
         }
     }
 
     private static final class Entry {
         URI logo;
+        String tvgId;
+        String tvgName;
         final Set<URI> sources = new LinkedHashSet<>();
     }
 
-    static List<Channel> parse(Reader input, URI playlistUri, URI credentialUri) throws IOException {
+    static Playlist parse(Reader input, URI playlistUri, URI credentialUri) throws IOException {
         Map<String, Map<String, Entry>> groups = new LinkedHashMap<>();
         String name = null;
         String group = DEFAULT_GROUP;
         URI logo = null;
+        URI epg = null;
+        String tvgId = null;
+        String tvgName = null;
         BufferedReader reader = new BufferedReader(input);
         for (String line; (line = reader.readLine()) != null;) {
             line = line.replace("\uFEFF", "").trim();
-            if (line.startsWith("#EXT-X-")) return Collections.emptyList();
-            if (line.startsWith("#EXTINF:")) {
+            if (line.startsWith("#EXT-X-")) return new Playlist(Collections.emptyList(), null);
+            if (line.startsWith("#EXTM3U") && epg == null) {
+                Map<String, String> header = attributes(line);
+                for (String key : new String[]{"x-tvg-url", "url-tvg"}) {
+                    String value = header.get(key);
+                    if (value == null) continue;
+                    epg = httpUri(value, playlistUri, credentialUri);
+                    if (epg != null) break;
+                }
+            } else if (line.startsWith("#EXTINF:")) {
                 int comma = titleSeparator(line);
                 group = DEFAULT_GROUP;
                 name = comma < 0 ? null : line.substring(comma + 1).trim();
                 logo = null;
+                tvgId = null;
+                tvgName = null;
                 if (comma > 0) {
-                    String metadata = line.substring(0, comma);
-                    Matcher matcher = GROUP.matcher(metadata);
-                    if (matcher.find() && !matcher.group(1).trim().isEmpty()) {
-                        group = matcher.group(1).trim();
-                    }
-                    logo = logoUri(metadata, playlistUri, credentialUri);
+                    Map<String, String> metadata = attributes(line.substring(0, comma));
+                    if (metadata.containsKey("group-title")) group = metadata.get("group-title");
+                    String logoUrl = metadata.get("tvg-logo");
+                    if (logoUrl != null) logo = httpUri(logoUrl, playlistUri, credentialUri);
+                    tvgId = metadata.get("tvg-id");
+                    tvgName = metadata.get("tvg-name");
                 }
             } else if (name != null && line.startsWith("#EXTGRP:")) {
                 String value = line.substring("#EXTGRP:".length()).trim();
@@ -83,6 +106,8 @@ final class Playlist {
                         names.put(name, entry);
                     }
                     if (entry.logo == null) entry.logo = logo;
+                    if (entry.tvgId == null) entry.tvgId = tvgId;
+                    if (entry.tvgName == null) entry.tvgName = tvgName;
                     entry.sources.add(url);
                 }
             }
@@ -91,11 +116,13 @@ final class Playlist {
         List<Channel> channels = new ArrayList<>();
         for (Map.Entry<String, Map<String, Entry>> groupEntry : groups.entrySet()) {
             for (Map.Entry<String, Entry> channel : groupEntry.getValue().entrySet()) {
-                Entry entry = channel.getValue();
-                channels.add(new Channel(groupEntry.getKey(), channel.getKey(), entry.logo, entry.sources));
+                channels.add(new Channel(groupEntry.getKey(), channel.getKey(), channel.getValue()));
             }
         }
-        return channels;
+        if (epg == null && !channels.isEmpty() && playlistUri.getPath().endsWith("/playlist.m3u")) {
+            epg = httpUri("epg.xml", playlistUri, credentialUri);
+        }
+        return new Playlist(channels, epg);
     }
 
     private static int titleSeparator(String line) {
@@ -112,14 +139,18 @@ final class Playlist {
         return -1;
     }
 
-    private static URI logoUri(String metadata, URI playlistUri, URI credentialUri) {
-        Matcher matcher = LOGO.matcher(metadata);
-        if (!matcher.find()) return null;
-        for (int group = 1; group <= matcher.groupCount(); group++) {
-            String value = matcher.group(group);
-            if (value != null) return httpUri(value.trim(), playlistUri, credentialUri);
+    private static Map<String, String> attributes(String metadata) {
+        Map<String, String> result = new LinkedHashMap<>();
+        Matcher matcher = ATTRIBUTE.matcher(metadata);
+        while (matcher.find()) {
+            for (int group = 2; group <= matcher.groupCount(); group++) {
+                String value = matcher.group(group);
+                if (value != null && !value.trim().isEmpty()) {
+                    result.put(matcher.group(1).toLowerCase(Locale.ROOT), value.trim());
+                }
+            }
         }
-        return null;
+        return result;
     }
 
     private static URI streamUri(String line, URI playlistUri, URI credentialUri) {

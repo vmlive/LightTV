@@ -106,6 +106,6 @@ public final class PlaylistTest {
 
     private static List<Playlist.Channel> parse(String playlist, URI responseUri)
             throws IOException {
-        return Playlist.parse(new StringReader(playlist), responseUri, CONFIGURED);
+        return Playlist.parse(new StringReader(playlist), responseUri, CONFIGURED).channels;
     }
 }
