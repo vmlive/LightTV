@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="startup_background">#10202D</color>
+
+    <style name="LightTvBase" parent="android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/startup_background</item>
+        <item name="android:colorAccent">#95E1D1</item>
+    </style>
+
+    <style name="LightTvTheme" parent="LightTvBase" />
+</resources>

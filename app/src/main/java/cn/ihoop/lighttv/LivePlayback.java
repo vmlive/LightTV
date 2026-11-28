@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager;
 import androidx.media3.exoplayer.source.preload.PreloadException;
 import androidx.media3.exoplayer.source.preload.PreloadManagerListener;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
@@ -45,6 +46,7 @@ final class LivePlayback implements Player.Listener {
     private static final long PRELOAD_DURATION_MS = 250;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final DefaultPreloadManager preloader;
+    private final StartupLoadControl buffers = new StartupLoadControl();
     private final Runnable tuneDeadline = () -> startPending(true);
     private MediaItem pending;
     private MediaItem managedActive;
@@ -55,6 +57,7 @@ final class LivePlayback implements Player.Listener {
     private final Runnable firstFrameTimeout = () -> fail(R.string.first_frame_timeout);
     private String tuneId;
     private boolean firstFrame;
+    private boolean frameRendered;
     private boolean failed;
     private final AnalyticsListener videoEvents = new AnalyticsListener() {
         @Override
@@ -63,9 +66,8 @@ final class LivePlayback implements Player.Listener {
                     || event.windowIndex >= event.timeline.getWindowCount()) return;
             MediaItem item = event.timeline.getWindow(event.windowIndex, new Timeline.Window()).mediaItem;
             if (!item.mediaId.equals(tuneId)) return;
-            firstFrame = true;
-            screen.removeCallbacks(firstFrameTimeout);
-            events.visible();
+            frameRendered = true;
+            reportPlayingFrame();
         }
     };
 
@@ -94,8 +96,7 @@ final class LivePlayback implements Player.Listener {
                         DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, PRELOAD_DURATION_MS))
                 .setRenderersFactory(new DefaultRenderersFactory(screen.getContext()).setEnableDecoderFallback(true))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(network, extractors))
-                .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(8000, 25000, 650, 2500).build());
+                .setLoadControl(buffers);
         preloader = builder.build();
         player = builder.buildExoPlayer();
         preloader.addListener(new PreloadManagerListener() {
@@ -164,6 +165,7 @@ final class LivePlayback implements Player.Listener {
         activeUrl = URI.create(item.localConfiguration.uri.toString());
         screen.removeCallbacks(firstFrameTimeout);
         firstFrame = false;
+        frameRendered = false;
         failed = false;
         tuneId = item.mediaId;
         MediaItem previous = managedActive;
@@ -200,7 +202,21 @@ final class LivePlayback implements Player.Listener {
                 && source.getCurrentTracks().containsType(C.TRACK_TYPE_VIDEO)
                 && !source.getCurrentTracks().isTypeSupported(C.TRACK_TYPE_VIDEO)) {
             fail(R.string.decoder_error);
+        } else {
+            reportPlayingFrame();
         }
+    }
+
+    boolean isPlaying() {
+        return player.isPlaying();
+    }
+
+    private void reportPlayingFrame() {
+        if (failed || firstFrame || !frameRendered || !player.isPlaying()) return;
+        firstFrame = true;
+        buffers.startup = false;
+        screen.removeCallbacks(firstFrameTimeout);
+        events.visible();
     }
 
     private void fail(int message) {
@@ -220,5 +236,24 @@ final class LivePlayback implements Player.Listener {
         screen.removeAllViews();
         player.release();
         preloader.release();
+    }
+
+    private static final class StartupLoadControl extends DefaultLoadControl {
+        private static final long STARTUP_BUFFER_US = 1_200_000;
+        private volatile boolean startup = true;
+
+        StartupLoadControl() {
+            super(new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+                    8000, 25000, 650, 2500, C.LENGTH_UNSET, false, 0, false);
+        }
+
+        @Override
+        public boolean shouldStartPlayback(Parameters parameters) {
+            if (!super.shouldStartPlayback(parameters)) return false;
+            if (!startup || parameters.rebuffering) return true;
+            long minimum = parameters.targetLiveOffsetUs == C.TIME_UNSET
+                    ? STARTUP_BUFFER_US : Math.min(STARTUP_BUFFER_US, parameters.targetLiveOffsetUs / 2);
+            return parameters.bufferedDurationUs >= minimum;
+        }
     }
 }
