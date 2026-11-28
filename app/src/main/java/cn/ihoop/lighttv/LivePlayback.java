@@ -1,13 +1,11 @@
 package cn.ihoop.lighttv;
 
 import android.net.Uri;
-import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.LayoutInflater;
-import android.view.View;
 import android.widget.FrameLayout;
 
 import androidx.annotation.OptIn;
@@ -55,7 +53,6 @@ final class LivePlayback implements Player.Listener {
     private final FrameLayout screen;
     private final Events events;
     private final PlayerView view;
-    private final View firstFrameMask;
     private final ExoPlayer player;
     private static final long SWITCH_BUDGET_MS = 300;
     private static final long PRELOAD_DURATION_MS = 250;
@@ -63,7 +60,6 @@ final class LivePlayback implements Player.Listener {
     private final DefaultPreloadManager preloader;
     private final StartupLoadControl buffers = new StartupLoadControl();
     private boolean initialTune = true;
-    private boolean startupHold;
     private final Runnable tuneDeadline = () -> startPending(true);
     private MediaItem pending;
     private MediaItem managedActive;
@@ -147,10 +143,6 @@ final class LivePlayback implements Player.Listener {
         view.setKeepContentOnPlayerReset(true);
         view.setOnClickListener(ignored -> screen.performClick());
         screen.addView(view);
-        firstFrameMask = new View(screen.getContext());
-        firstFrameMask.setBackgroundColor(Color.BLACK);
-        screen.addView(firstFrameMask, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         view.setPlayer(player);
         player.addListener(this);
         player.addAnalyticsListener(videoEvents);
@@ -218,17 +210,15 @@ final class LivePlayback implements Player.Listener {
         if (previous != null) preloader.remove(previous);
         preloader.invalidate();
         player.prepare();
-        if (!startupHold) player.play();
+        player.play();
         if (!failed && !firstFrame && item.mediaId.equals(tuneId)) {
             screen.postDelayed(firstFrameTimeout, FIRST_FRAME_TIMEOUT_MS);
         }
     }
 
-    void setStartupHold(boolean hold) {
-        if (startupHold == hold) return;
-        startupHold = hold;
-        if (hold) player.pause();
-        else if (tuneId != null && !failed) player.play();
+    boolean hasBackgroundHeadroom() {
+        return firstFrame && !failed && pending == null && player.isPlaying()
+                && player.getTotalBufferedDuration() >= 3200;
     }
 
     @Override
@@ -327,7 +317,6 @@ final class LivePlayback implements Player.Listener {
         firstFrame = true;
         initialTune = false;
         buffers.startupUntilMs = 0;
-        firstFrameMask.setVisibility(View.GONE);
         screen.removeCallbacks(firstFrameTimeout);
         events.visible();
     }

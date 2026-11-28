@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,9 +23,16 @@ final class Playlist {
     final List<Channel> channels;
     final List<URI> guideUrls;
 
-    private Playlist(List<Channel> channels, Set<URI> guideUrls) {
-        this.channels = channels;
+    Playlist(List<Channel> channels, List<URI> guideUrls) {
+        this.channels = Collections.unmodifiableList(new ArrayList<>(channels));
         this.guideUrls = Collections.unmodifiableList(new ArrayList<>(guideUrls));
+    }
+
+    int indexOf(String key) {
+        for (int index = 0; index < channels.size(); index++) {
+            if (channels.get(index).key.equals(key)) return index;
+        }
+        return -1;
     }
 
     static final class Channel {
@@ -37,13 +45,31 @@ final class Playlist {
         final List<URI> sources;
 
         Channel(String group, String name, Entry entry) {
+            this(group, name, entry.tvgId, entry.tvgName, entry.logo, new ArrayList<>(entry.sources));
+        }
+
+        Channel(String group, String name, String tvgId, String tvgName, URI logo, List<URI> sources) {
             this.group = group;
             this.name = name;
             this.key = group + "\n" + name;
-            this.tvgId = entry.tvgId;
-            this.tvgName = entry.tvgName;
-            this.logo = entry.logo;
-            this.sources = Collections.unmodifiableList(new ArrayList<>(entry.sources));
+            this.tvgId = tvgId;
+            this.tvgName = tvgName;
+            this.logo = logo;
+            this.sources = Collections.unmodifiableList(new ArrayList<>(sources));
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof Channel)) return false;
+            Channel channel = (Channel) other;
+            return key.equals(channel.key) && Objects.equals(tvgId, channel.tvgId)
+                    && Objects.equals(tvgName, channel.tvgName) && Objects.equals(logo, channel.logo)
+                    && sources.equals(channel.sources);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(key, tvgId, tvgName, logo, sources);
         }
     }
 
@@ -72,7 +98,7 @@ final class Playlist {
         BufferedReader reader = new BufferedReader(input);
         for (String line; (line = reader.readLine()) != null;) {
             line = line.replace("\uFEFF", "").trim();
-            if (line.startsWith("#EXT-X-")) return new Playlist(Collections.emptyList(), Collections.emptySet());
+            if (line.startsWith("#EXT-X-")) return new Playlist(Collections.emptyList(), Collections.emptyList());
             if (line.startsWith("#EXTM3U")) {
                 Map<String, String> header = attributes(line);
                 for (String key : new String[]{"x-tvg-url", "url-tvg"}) {
@@ -126,7 +152,7 @@ final class Playlist {
             guideUrls.add(httpUri("epg.xml", playlistUri, credentialUri));
             guideUrls.add(httpUri("epg.xml.gz", playlistUri, credentialUri));
         }
-        return new Playlist(channels, guideUrls);
+        return new Playlist(channels, new ArrayList<>(guideUrls));
     }
 
     private static int titleSeparator(String line) {

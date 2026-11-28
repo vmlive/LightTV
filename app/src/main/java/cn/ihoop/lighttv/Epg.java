@@ -41,6 +41,7 @@ final class Epg {
             + "(综合|财经|综艺|中文国际|国际|体育赛事|体育|电影|国防军事|军事|电视剧|"
             + "纪录|记录|科教|戏曲|社会与法|新闻|少儿|音乐|奥林匹克|奥运|农业农村)?$");
     private final Map<String, List<Programme>> programmes = new HashMap<>();
+    private final Map<String, List<Programme>> channelSnapshot = new HashMap<>();
     private final Map<String, List<String>> aliases = new HashMap<>();
     private final Set<String> namedIds = new HashSet<>();
     private final List<String> sampleNames = new ArrayList<>();
@@ -64,6 +65,8 @@ final class Epg {
     }
 
     List<Programme> forChannel(Playlist.Channel channel) {
+        List<Programme> indexed = channelSnapshot.get(channel.key);
+        if (indexed != null) return indexed;
         boolean numeric = channel.tvgId != null && NUMBER.matcher(channel.tvgId).matches();
         List<Programme> list = numeric ? null : programmes.get(channel.tvgId);
         if (list == null && !numeric) list = byName(channel.tvgId);
@@ -115,7 +118,11 @@ final class Epg {
     }
 
     boolean hasProgrammes() {
-        return unmatched || !programmes.isEmpty();
+        return unmatched || !programmes.isEmpty() || !channelSnapshot.isEmpty();
+    }
+
+    void addCachedChannel(String key, List<Programme> entries) {
+        channelSnapshot.put(key, entries);
     }
 
     String identitySample() {
