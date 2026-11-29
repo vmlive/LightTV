@@ -5,12 +5,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 
-final class GuideInput extends FilterInputStream {
-    private final PlaylistStore.Refresh refresh;
+final class RequestInput extends FilterInputStream {
+    private final PlaylistStore.Request request;
 
-    GuideInput(InputStream input, PlaylistStore.Refresh refresh) {
+    RequestInput(InputStream input, PlaylistStore.Request request) {
         super(input);
-        this.refresh = refresh;
+        this.request = request;
     }
 
     @Override
@@ -26,6 +26,6 @@ final class GuideInput extends FilterInputStream {
     }
 
     private void checkActive() throws InterruptedIOException {
-        if (!refresh.isActive()) throw new InterruptedIOException("Standby guide refresh cancelled");
+        if (!request.isActive()) throw new InterruptedIOException("Request cancelled");
     }
 }

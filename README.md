@@ -1,10 +1,31 @@
 # LightTV
 
-LightTV 是一款 Android 电视直播播放器。应用内置 rtp2httpd M3U 地址，打开即可播放。
+LightTV 是一款 Android 电视直播播放器。应用可以在局域网发现 rtp2httpd，连接后记住服务器并直接播放。
 
 ## 启动
 
-启动时直接进入播放页。已有本地频道快照时，直接恢复上次观看的频道，网络刷新不阻塞起播。首次安装且无缓存时先读取 M3U。自动更新 M3U 只在退出播放后运行，缓存半小时内更新过时跳过。重新打开应用会取消这次更新，成功下载的列表在下次进入播放页时生效。Android 日志 `LightTV` 记录列表来源、首帧耗时和缓冲量，以及起播后短时间内的重新缓冲、音频供给中断、解码丢帧和显示刷新率变化。
+启动时优先使用上次连接成功的服务器。已有本地频道快照时，直接恢复上次观看的频道，网络刷新不阻塞起播。首次连接服务器时先读取 M3U。自动更新 M3U 只在退出播放后运行，缓存半小时内更新过时跳过。重新打开应用会取消这次更新，成功下载的列表在下次进入播放页时生效。Android 日志 `LightTV` 记录列表来源、首帧耗时和缓冲量，以及起播后短时间内的重新缓冲、音频供给中断、解码丢帧和显示刷新率变化。
+
+## 局域网发现
+
+在运行 Avahi 的 rtp2httpd 主机上，将以下内容保存为 `/etc/avahi/services/lighttv.service`。端口填写服务器实际的 HTTP 端口。设置了 `app-path-prefix` 时，`path` 也要加上该前缀。
+
+```xml
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">LightTV on %h</name>
+  <service>
+    <type>_lighttv._tcp</type>
+    <port>5140</port>
+    <txt-record>path=/playlist.m3u</txt-record>
+  </service>
+</service-group>
+```
+
+可从电视所在的网段运行 `avahi-browse -rt _lighttv._tcp` 核对服务。LightTV 在没有可用服务器时最多搜索 4 秒。发现一台便尝试读取 M3U，发现多台时可用遥控器选择。搜索无结果或读取失败时弹出「服务器地址」。可以输入 IP、主机名、`IP:端口` 或完整 M3U URL。只填 IP 或主机名时使用端口 5140 和路径 `/playlist.m3u`。
+
+令牌通过弹窗单独输入，或放在手动填写的完整 M3U URL 中。发现的服务器返回 401 或 403 时，弹窗预填它的地址。验证成功后电视会记住地址和令牌。Avahi 服务记录只需包含路径和端口。
 
 ## 遥控器
 
@@ -13,7 +34,7 @@ LightTV 是一款 Android 电视直播播放器。应用内置 rtp2httpd M3U 地
 | 左 | 打开频道列表和节目单 | 回到频道列表 |
 | 右 | 切换下一条线路 | 进入节目单 |
 | 上 / 下 | 上一个 / 下一个频道 | 浏览当前栏的频道或节目 |
-| 确认 | 打开频道列表。列表读取失败时重试 | 播放频道 |
+| 确认 | 打开频道列表。连接失败时打开服务器地址 | 播放频道 |
 | 返回 | 退出应用 | 关闭叠层 |
 
 频道按播放列表顺序排列。蓝白色半透明叠层保留背景直播画面。左侧显示台标、当前节目和播出进度，右侧显示焦点频道的节目时间表。打开时焦点停在正在播放的频道，左右键在两栏间切换，高亮跟随焦点。当前播出节目用亮白粗体显示。在任一栏按确认可切到对应频道的直播。
@@ -36,17 +57,13 @@ EPG 依次尝试 M3U 文件头的 `x-tvg-url`、`url-tvg`，以及 rtp2httpd 的
 
 ## 构建与验证
 
-需要 JDK 17 或 21、Android SDK Platform 35 和 Build-Tools 35.0.0。首次构建需要联网下载 Gradle 和依赖。在 Bash 中从仓库根目录运行以下命令，在提示处粘贴默认的 M3U 地址，包含服务器所需的查询参数。
+需要 JDK 17 或 21、Android SDK Platform 35 和 Build-Tools 35.0.0。首次构建需要联网下载 Gradle 和依赖。在 Bash 中从仓库根目录运行以下命令，生成默认通过局域网发现服务器的 APK。
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
-read -rs -p '输入默认 M3U 地址: ' LIGHTTV_PLAYLIST_URL
-echo
-export LIGHTTV_PLAYLIST_URL
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
-unset LIGHTTV_PLAYLIST_URL
 ```
 
 调试签名 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，支持 Android 5.0（API 21）及以上。可复制到电视安装，或执行 `adb install -r app/build/outputs/apk/debug/app-debug.apk`。覆盖安装需要相同的签名证书。
 
-未设置默认地址时，构建使用文档示例地址。打包令牌可从 APK 提取，请私下分发含令牌的包。真机验证时请检查遥控器焦点、节目时间、4K 频道、备用线路和重启后恢复。
+如需制作预置地址版，可在构建前设置环境变量 `LIGHTTV_PLAYLIST_URL`。打包令牌可从 APK 提取，请私下分发含令牌的包。真机上可核对首次自动发现、关闭 Avahi 后的手动输入、验证令牌，以及再次启动时恢复上次频道。

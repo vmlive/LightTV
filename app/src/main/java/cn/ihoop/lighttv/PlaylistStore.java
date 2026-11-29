@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
@@ -54,24 +55,29 @@ final class PlaylistStore {
         }
     }
 
-    Playlist fetch() throws IOException {
-        return fetch(null);
-    }
-
-    private Playlist fetch(Refresh refresh) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) configured.toURL().openConnection();
-        connection.setConnectTimeout(refresh == null ? 5000 : 1800);
-        connection.setReadTimeout(refresh == null ? 8000 : 1800);
-        if (refresh != null) refresh.attach(connection);
+    Playlist fetch(Request request, boolean discovered) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) (discovered
+                ? configured.toURL().openConnection(Proxy.NO_PROXY) : configured.toURL().openConnection());
+        boolean standby = request instanceof Refresh;
+        connection.setConnectTimeout(discovered || standby ? 1800 : 5000);
+        connection.setReadTimeout(discovered || standby ? 1800 : 8000);
+        connection.setInstanceFollowRedirects(!discovered);
+        request.attach(connection);
         try {
-            try (InputStream input = new LimitedInput(connection.getInputStream(), MAX_SIZE)) {
+            int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_UNAUTHORIZED || status == HttpURLConnection.HTTP_FORBIDDEN) {
+                throw new AuthenticationRequired();
+            }
+            if (status != HttpURLConnection.HTTP_OK) throw new IOException("Unexpected playlist response");
+            try (InputStream input = new LimitedInput(new RequestInput(connection.getInputStream(), request), MAX_SIZE)) {
                 return parse(input, URI.create(connection.getURL().toString()));
             }
         } finally {
-            if (refresh == null) connection.disconnect();
-            else refresh.disconnect(connection);
+            request.disconnect(connection);
         }
     }
+
+    static final class AuthenticationRequired extends IOException {}
 
     void refreshAfterPlayback(Playlist current, GuideStore guideStore) {
         Refresh refresh = new Refresh();
@@ -83,7 +89,7 @@ final class PlaylistStore {
                 long age = System.currentTimeMillis() - cache.getBaseFile().lastModified();
                 if (age < 0 || age >= REFRESH_AGE_MS) {
                     try {
-                        Playlist latest = fetch(refresh);
+                        Playlist latest = fetch(refresh, false);
                         if (!latest.channels.isEmpty() && refresh.isActive()) {
                             synchronized (CACHE_LOCK) {
                                 if (refresh.isActive()) {
@@ -105,31 +111,43 @@ final class PlaylistStore {
 
     static void cancelStandbyRefresh() {
         Refresh refresh = CURRENT_REFRESH.getAndSet(null);
-        if (refresh == null) return;
-        HttpURLConnection connection = refresh.connection.getAndSet(null);
-        if (connection != null) {
-            // Some Android HTTP implementations block while disconnecting.
-            new Thread(connection::disconnect, "LightTV-cancel-playlist").start();
-        }
+        if (refresh != null) refresh.cancel();
     }
 
-    static final class Refresh {
-        final AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
+    static class Request {
+        private final AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
+        private volatile boolean cancelled;
 
         boolean isActive() {
-            return CURRENT_REFRESH.get() == this && !Thread.currentThread().isInterrupted();
+            return !cancelled && !Thread.currentThread().isInterrupted();
+        }
+
+        void cancel() {
+            cancelled = true;
+            HttpURLConnection current = connection.getAndSet(null);
+            if (current != null) {
+                // Some Android HTTP implementations block while disconnecting.
+                new Thread(current::disconnect, "LightTV-cancel-playlist").start();
+            }
         }
 
         void attach(HttpURLConnection next) throws InterruptedIOException {
             connection.set(next);
             if (!isActive()) {
                 disconnect(next);
-                throw new InterruptedIOException("Standby refresh cancelled");
+                throw new InterruptedIOException("Playlist request cancelled");
             }
         }
 
         void disconnect(HttpURLConnection current) {
             if (connection.compareAndSet(current, null)) current.disconnect();
+        }
+    }
+
+    static final class Refresh extends Request {
+        @Override
+        boolean isActive() {
+            return CURRENT_REFRESH.get() == this && super.isActive();
         }
     }
 

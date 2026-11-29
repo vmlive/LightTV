@@ -5,19 +5,25 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.net.nsd.NsdManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
-
-
 
 import java.io.IOException;
 import java.net.URI;
@@ -27,12 +33,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class LightTV extends Activity {
-    private static final URI PLAYLIST_URI = URI.create(BuildConfig.PLAYLIST_URL);
     // Keep the preferences file created by the previous launcher activity.
     private static final String PREFERENCES = "PlayerActivity";
+    private static final String SERVER_KEY = "playlist_url";
     private static final long GUIDE_FALLBACK_AGE_MS = 24 * 60 * 60 * 1000;
+    private static final long DISCOVERY_VERIFICATION_MS = 2000;
+
+    private enum LoadMode { RESTORE, RELOAD, DISCOVERED, MANUAL }
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private SharedPreferences preferences;
+    private URI serverAddress;
     private Playlist playlist;
     private List<Playlist.Channel> channels = Collections.emptyList();
     private Playlist.Channel playingChannel;
@@ -45,6 +57,11 @@ public final class LightTV extends Activity {
     private TextView status;
     private LivePlayback playback;
     private boolean loading;
+    private LanDiscovery discovery;
+    private PlaylistStore.Request loadRequest;
+    private Runnable verifyTimeout;
+    private AlertDialog serverDialog;
+    private boolean needsServer;
     private long startupAt;
     private int channelIndex;
     private int sourceIndex;
@@ -53,7 +70,15 @@ public final class LightTV extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        playlistStore = new PlaylistStore(getCacheDir(), PLAYLIST_URI);
+        preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE);
+        String stored = preferences.getString(SERVER_KEY, BuildConfig.PLAYLIST_URL);
+        if (!stored.isEmpty()) {
+            try {
+                serverAddress = ServerAddress.entered(stored, "");
+            } catch (IllegalArgumentException ignored) {
+                // A usable address can be rediscovered when starting.
+            }
+        }
         guideStore = new GuideStore(getCacheDir());
         setTitle(R.string.app_name);
         setTaskDescription(new ActivityManager.TaskDescription(getString(R.string.app_name),
@@ -66,10 +91,10 @@ public final class LightTV extends Activity {
         video.setFocusable(true);
         root.addView(video, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
-        video.setOnClickListener(view -> openMenuOrReload());
+        video.setOnClickListener(view -> openMenuOrServerInput());
 
         status = overlayText();
-        status.setOnClickListener(view -> openMenuOrReload());
+        status.setOnClickListener(view -> openMenuOrServerInput());
         FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
                 WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         statusParams.bottomMargin = dp(30);
@@ -90,7 +115,7 @@ public final class LightTV extends Activity {
         initialPlayback = true;
         PlaylistStore.cancelStandbyRefresh();
         startupAt = SystemClock.elapsedRealtime();
-        if (!loading) loadChannels(true);
+        if (serverAddress != null) loadChannels(serverAddress, LoadMode.RESTORE);
         playback = new LivePlayback(video, new LivePlayback.Events() {
             @Override
             public void visible() {
@@ -105,14 +130,16 @@ public final class LightTV extends Activity {
                 tryNextSource(message);
             }
         });
+        if (serverAddress == null) discoverServer();
     }
 
     @Override
     protected void onStop() {
+        cancelServerWork();
+        if (serverDialog != null) serverDialog.dismiss();
         closeMenu();
         if (playingChannel != null) {
-            getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
-                    .putString("channel", playingChannel.key).apply();
+            preferences.edit().putString("channel", playingChannel.key).apply();
         }
         boolean hadPlayback = playingChannel != null;
         playback.release();
@@ -128,43 +155,168 @@ public final class LightTV extends Activity {
         super.onDestroy();
     }
 
-    private void loadChannels(boolean allowCache) {
+    private void cancelServerWork() {
+        if (discovery != null) {
+            discovery.cancel();
+            discovery = null;
+        }
+        if (loadRequest != null) {
+            loadRequest.cancel();
+            loadRequest = null;
+        }
+        if (verifyTimeout != null) {
+            main.removeCallbacks(verifyTimeout);
+            verifyTimeout = null;
+        }
+        loading = false;
+    }
+
+    private void discoverServer() {
+        cancelServerWork();
         loading = true;
+        needsServer = false;
         status.setVisibility(View.GONE);
+        discovery = new LanDiscovery((NsdManager) getSystemService(NSD_SERVICE), servers -> {
+            discovery = null;
+            loading = false;
+            Log.d("LightTV", "LAN discovery resolved " + servers.size() + " server(s)");
+            if (servers.isEmpty()) showServerInput(serverAddress, R.string.server_discovery_failed);
+            else if (servers.size() == 1) loadChannels(servers.get(0).address, LoadMode.DISCOVERED);
+            else showDiscoveredServers(servers);
+        });
+        discovery.start();
+    }
+
+    private void loadChannels(URI address, LoadMode mode) {
+        cancelServerWork();
+        loading = true;
+        needsServer = false;
+        status.setVisibility(View.GONE);
+        PlaylistStore store = new PlaylistStore(getCacheDir(), address);
+        PlaylistStore.Request request = new PlaylistStore.Request();
+        loadRequest = request;
+        if (mode == LoadMode.DISCOVERED) {
+            verifyTimeout = () -> {
+                cancelServerWork();
+                showServerInput(address, R.string.server_unavailable);
+            };
+            main.postDelayed(verifyTimeout, DISCOVERY_VERIFICATION_MS);
+        }
         loader.execute(() -> {
-            Playlist result = allowCache ? playlistStore.cached() : null;
-            boolean cached = result != null;
-            if (result == null) result = fetchPlaylist();
-            Playlist loaded = result;
-            GuideStore.Cached guide = null;
-            if (loaded != null) {
-                if (cached) playlistStore.migrateIfNeeded(loaded);
-                else playlistStore.save(loaded);
-                guide = guideStore.cached(loaded, System.currentTimeMillis(), GUIDE_FALLBACK_AGE_MS);
+            if (!request.isActive()) return;
+            Playlist cached = mode == LoadMode.RESTORE ? store.cached() : null;
+            try {
+                Playlist loaded = cached != null ? cached : store.fetch(request, mode == LoadMode.DISCOVERED);
+                if (loaded.channels.isEmpty()) throw new IOException("Empty playlist");
+                if (!request.isActive()) return;
+                if (cached == null) store.save(loaded);
+                else store.migrateIfNeeded(loaded);
+                GuideStore.Cached guide = guideStore.cached(loaded, System.currentTimeMillis(), GUIDE_FALLBACK_AGE_MS);
+                main.post(() -> {
+                    if (loadRequest != request) return;
+                    cancelServerWork();
+                    serverAddress = address;
+                    playlistStore = store;
+                    if (mode == LoadMode.MANUAL || mode == LoadMode.DISCOVERED) {
+                        preferences.edit().putString(SERVER_KEY, address.toASCIIString()).apply();
+                    }
+                    applyChannels(loaded, cached != null, guide);
+                });
+            } catch (PlaylistStore.AuthenticationRequired missingToken) {
+                main.post(() -> onServerLoadFailure(request, address, mode, R.string.server_token_required));
+            } catch (IOException | IllegalArgumentException failure) {
+                main.post(() -> onServerLoadFailure(request, address, mode, R.string.server_unavailable));
             }
-            GuideStore.Cached readyGuide = guide;
-            runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) applyChannels(loaded, cached, readyGuide);
-            });
         });
     }
 
-    private Playlist fetchPlaylist() {
-        try {
-            Playlist loaded = playlistStore.fetch();
-            return loaded.channels.isEmpty() ? null : loaded;
-        } catch (IOException | IllegalArgumentException ignored) {
-            return null;
+    private void onServerLoadFailure(PlaylistStore.Request request, URI address, LoadMode mode, int message) {
+        if (loadRequest != request) return;
+        cancelServerWork();
+        if (message != R.string.server_token_required && (mode == LoadMode.RESTORE || mode == LoadMode.RELOAD)) {
+            discoverServer();
+        } else {
+            showServerInput(address, message);
         }
     }
 
-    private void applyChannels(Playlist loaded, boolean cached, GuideStore.Cached guide) {
-        loading = false;
-        usingCachedPlaylist = cached;
-        if (loaded == null) {
-            showStatus(R.string.playlist_error);
-            return;
+    private void showDiscoveredServers(List<LanDiscovery.Server> servers) {
+        if (isFinishing() || playback == null) return;
+        needsServer = true;
+        String[] labels = new String[servers.size()];
+        for (int i = 0; i < servers.size(); i++) {
+            LanDiscovery.Server server = servers.get(i);
+            labels[i] = server.name + " · " + server.address.getRawAuthority();
         }
+        showServerDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.server_choose)
+                .setItems(labels, (dialog, index) -> loadChannels(servers.get(index).address, LoadMode.DISCOVERED))
+                .setNegativeButton(R.string.server_input_title, (dialog, button) -> showServerInput(serverAddress, 0))
+                .create());
+    }
+
+    private void showServerInput(URI suggested, int message) {
+        if (isFinishing() || playback == null) return;
+        needsServer = true;
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(24), dp(12), dp(24), dp(8));
+        EditText address = serverField(R.string.server_address_hint, InputType.TYPE_TEXT_VARIATION_URI);
+        EditText token = serverField(R.string.server_token_hint, InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if (suggested != null) {
+            address.setText(ServerAddress.withoutToken(suggested));
+            address.setSelection(address.length());
+        }
+        fields.addView(address);
+        fields.addView(token);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(R.string.server_input_title)
+                .setView(fields)
+                .setPositiveButton(R.string.server_connect, null)
+                .setNegativeButton(R.string.server_search_again, (dialog, button) -> discoverServer());
+        if (message != 0) builder.setMessage(message);
+        AlertDialog dialog = builder.create();
+        showServerDialog(dialog);
+        if (message == R.string.server_token_required) token.requestFocus();
+        else address.requestFocus();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            URI entered;
+            try {
+                entered = ServerAddress.entered(address.getText().toString(), token.getText().toString());
+            } catch (IllegalArgumentException invalid) {
+                address.setError(getString(R.string.server_invalid_address));
+                address.requestFocus();
+                return;
+            }
+            dialog.dismiss();
+            loadChannels(entered, LoadMode.MANUAL);
+        });
+    }
+
+    private EditText serverField(int hint, int variation) {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+        field.setHint(hint);
+        return field;
+    }
+
+    private void showServerDialog(AlertDialog dialog) {
+        if (serverDialog != null) serverDialog.dismiss();
+        serverDialog = dialog;
+        status.setVisibility(View.GONE);
+        dialog.setOnDismissListener(ignored -> {
+            if (serverDialog != dialog) return;
+            serverDialog = null;
+            if (needsServer && !loading && playback != null) showStatus(R.string.server_input_hint);
+        });
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dialog.show();
+    }
+
+    private void applyChannels(Playlist loaded, boolean cached, GuideStore.Cached guide) {
+        usingCachedPlaylist = cached;
         if (playback != null) logStartup(cached ? "playlist cached" : "playlist downloaded");
         playlist = loaded;
         if (guide == null) {
@@ -179,7 +331,7 @@ public final class LightTV extends Activity {
         channels = loaded.channels;
         menu.setChannels(channels);
         playingChannel = null;
-        String last = getSharedPreferences(PREFERENCES, MODE_PRIVATE).getString("channel", "");
+        String last = preferences.getString("channel", "");
         selectChannel(Math.max(0, loaded.indexOf(last)));
         if (menu.getVisibility() == View.VISIBLE) openGuide();
     }
@@ -203,18 +355,19 @@ public final class LightTV extends Activity {
         if (playback == null || loading) return;
         Playlist.Channel channel = channels.get(channelIndex);
         status.setVisibility(View.GONE);
-        playback.play(channel.sources.get(sourceIndex), PLAYLIST_URI);
+        playback.play(channel.sources.get(sourceIndex), serverAddress);
     }
 
     private void tryNextSource(int message) {
+        if (loading) return;
         if (alternatives > 0) {
             alternatives--;
             moveSource(1);
             tune();
         } else {
-            if (usingCachedPlaylist && initialPlayback && !loading) {
+            if (usingCachedPlaylist && initialPlayback) {
                 usingCachedPlaylist = false;
-                loadChannels(false);
+                loadChannels(serverAddress, LoadMode.RELOAD);
                 return;
             }
             showStatus(message);
@@ -229,9 +382,10 @@ public final class LightTV extends Activity {
         return (index + size) % size;
     }
 
-    private void openMenuOrReload() {
-        if (!channels.isEmpty()) openGuide();
-        else if (!loading) loadChannels(false);
+    private void openMenuOrServerInput() {
+        if (loading) return;
+        if (needsServer || channels.isEmpty()) showServerInput(serverAddress, 0);
+        else openGuide();
     }
 
     private void openGuide() {
@@ -257,14 +411,16 @@ public final class LightTV extends Activity {
             return super.dispatchKeyEvent(event);
         }
         if (key == KeyEvent.KEYCODE_DPAD_LEFT) {
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) openGuide();
+            if (!channels.isEmpty() && event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                openGuide();
+            }
             return true;
         }
         if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) openMenuOrReload();
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) openMenuOrServerInput();
             return true;
         }
-        if (!channels.isEmpty()) {
+        if (!loading && !channels.isEmpty()) {
             switch (key) {
                 case KeyEvent.KEYCODE_DPAD_UP:
                 case KeyEvent.KEYCODE_CHANNEL_UP:

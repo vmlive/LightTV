@@ -49,7 +49,7 @@ final class GuideStore {
                 connection.setReadTimeout(2200);
                 connection.setRequestProperty("Accept-Encoding", "gzip");
                 refresh.attach(connection);
-                try (InputStream input = new GuideInput(connection.getInputStream(), refresh)) {
+                try (InputStream input = new RequestInput(connection.getInputStream(), refresh)) {
                     Epg guide = Epg.parse(input, playlist.channels);
                     if (guide.matches(playlist.channels)) {
                         synchronized (CACHE_LOCK) {

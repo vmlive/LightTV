@@ -3,14 +3,15 @@ plugins {
 }
 
 def playlistUrl = providers.environmentVariable('LIGHTTV_PLAYLIST_URL')
-    .orElse('http://192.0.2.1:5140/playlist.m3u').get()
+    .orElse('').get()
 def playlistUri
 try {
     playlistUri = new URI(playlistUrl)
 } catch (URISyntaxException ignored) {
     throw new GradleException('LIGHTTV_PLAYLIST_URL 格式无效，请对查询参数中的特殊字符进行 URL 编码。')
 }
-if (!(playlistUri.scheme in ['http', 'https']) || !playlistUri.host || playlistUri.rawUserInfo != null) {
+if (playlistUrl && (!(playlistUri.scheme in ['http', 'https'])
+        || !playlistUri.host || playlistUri.rawUserInfo != null)) {
     throw new GradleException('LIGHTTV_PLAYLIST_URL 必须是有效的 HTTP 或 HTTPS 频道列表地址。')
 }
 
@@ -23,8 +24,8 @@ android {
         applicationId 'cn.ihoop.lighttv'
         minSdk 21
         targetSdk 35
-        versionCode 24
-        versionName '0.9.14'
+        versionCode 25
+        versionName '0.9.15'
         buildConfigField 'String', 'PLAYLIST_URL', '"' + playlistUri.toASCIIString() + '"'
     }
 
