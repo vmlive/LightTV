@@ -7,6 +7,7 @@
     <string name="schedule_row">%1$s　%2$s</string>
     <string name="no_guide_source">频道列表未提供 EPG 地址</string>
     <string name="guide_after_playback">暂无本地节目单，退出播放后会尝试更新</string>
+    <string name="guide_channel_empty">节目源暂无此频道的节目记录</string>
     <string name="guide_download_failed">节目单读取失败，请检查 rtp2httpd 的 EPG 地址和服务端缓存</string>
     <string name="guide_no_match">已读取节目单，但未找到与当前频道名称或 ID 对应的节目</string>
     <string name="guide_empty">节目源未提供可读取的时间与节目</string>

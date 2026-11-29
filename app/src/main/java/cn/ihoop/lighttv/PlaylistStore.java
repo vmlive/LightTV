@@ -1,5 +1,6 @@
 package cn.ihoop.lighttv;
 
+import android.os.Process;
 import android.util.AtomicFile;
 
 import java.io.BufferedInputStream;
@@ -24,7 +25,11 @@ final class PlaylistStore {
     private static final int MAX_SIZE = 8 * 1024 * 1024;
     private static final long REFRESH_AGE_MS = 30 * 60 * 1000;
     private static final Object CACHE_LOCK = new Object();
-    private static final ExecutorService REFRESHER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService REFRESHER = Executors.newSingleThreadExecutor(task ->
+            new Thread(() -> {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            }, "LightTV-standby"));
     private static final AtomicReference<Refresh> CURRENT_REFRESH = new AtomicReference<>();
     private final AtomicFile cache;
     private final AtomicFile legacy;

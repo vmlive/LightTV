@@ -1,6 +1,7 @@
 package cn.ihoop.lighttv;
 
 import android.util.AtomicFile;
+import android.util.Log;
 
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -8,7 +9,9 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,17 +19,34 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class GuideStore {
     private static final int CACHE_LIMIT = 16 * 1024 * 1024;
+    private static final int DOWNLOAD_LIMIT = 64 * 1024 * 1024;
     private static final long REFRESH_AGE_MS = 30 * 60 * 1000;
     private static final Object CACHE_LOCK = new Object();
+    private static final AtomicReference<Listener> OBSERVER = new AtomicReference<>();
     private final AtomicFile cache;
     private final AtomicFile legacy;
+    private final File download;
+
+    interface Listener {
+        void guideSaved(Cached guide);
+    }
 
     GuideStore(File directory) {
         cache = new AtomicFile(new File(directory, "programme-guide.v2"));
         legacy = new AtomicFile(new File(directory, "programme-guide.v1"));
+        download = new File(directory, "programme-guide.download");
+    }
+
+    static void observe(Listener listener) {
+        OBSERVER.set(listener);
+    }
+
+    static void stopObserving(Listener listener) {
+        OBSERVER.compareAndSet(listener, null);
     }
 
     Cached cached(Playlist playlist, long now, long maxAge) {
@@ -42,27 +62,67 @@ final class GuideStore {
         if (recent != null && recent.epg.timelineAnchor(playlist.channels, now) == now) return;
         for (URI address : playlist.guideUrls) {
             if (!refresh.isActive()) return;
-            HttpURLConnection connection = null;
+            boolean received = false;
             try {
-                connection = (HttpURLConnection) address.toURL().openConnection();
-                connection.setConnectTimeout(1800);
-                connection.setReadTimeout(2200);
-                connection.setRequestProperty("Accept-Encoding", "gzip");
-                refresh.attach(connection);
-                try (InputStream input = new RequestInput(connection.getInputStream(), refresh)) {
-                    Epg guide = Epg.parse(input, playlist.channels);
-                    if (guide.matches(playlist.channels)) {
-                        synchronized (CACHE_LOCK) {
-                            if (refresh.isActive()) save(address, guide, playlist);
-                        }
-                        return;
-                    }
+                int bytes = receive(address, refresh);
+                received = true;
+                Log.d("LightTV", "guide received " + bytes + " bytes");
+                // Only network reads are cancelled when playback resumes. Finish indexing this file.
+                Epg guide;
+                try (InputStream input = new FileInputStream(download)) {
+                    guide = Epg.parse(input, playlist.channels);
                 }
-            } catch (IOException | IllegalArgumentException | XmlPullParserException ignored) {
-                // Try another guide source while the app is still out of playback.
+                if (!guide.matches(playlist.channels)) {
+                    Log.d("LightTV", "guide parsed with no matching programmes");
+                    continue;
+                }
+                synchronized (CACHE_LOCK) {
+                    save(address, guide, playlist);
+                }
+                Log.d("LightTV", "guide cache saved");
+                Listener listener = OBSERVER.get();
+                if (listener != null) listener.guideSaved(new Cached(address, guide));
+                return;
+            } catch (IOException | IllegalArgumentException | XmlPullParserException failure) {
+                if (received || refresh.isActive()) {
+                    Log.w("LightTV", "guide " + (received ? "index" : "download") + " failed ("
+                            + failure.getClass().getSimpleName() + ")");
+                } else {
+                    Log.d("LightTV", "guide download cancelled before completion");
+                }
             } finally {
-                if (connection != null) refresh.disconnect(connection);
+                if (download.isFile() && !download.delete()) Log.d("LightTV", "guide download cleanup failed");
             }
+        }
+    }
+
+    private int receive(URI address, PlaylistStore.Request request) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) address.toURL().openConnection();
+        connection.setConnectTimeout(1800);
+        connection.setReadTimeout(2200);
+        connection.setRequestProperty("Accept-Encoding", "gzip");
+        request.attach(connection);
+        try {
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) throw new IOException("EPG HTTP error");
+            int expected = connection.getContentLength();
+            if (expected > DOWNLOAD_LIMIT) throw new IOException("EPG response exceeds size limit");
+            try (InputStream input = new LimitedInput(new RequestInput(connection.getInputStream(), request),
+                    DOWNLOAD_LIMIT);
+                    FileOutputStream output = new FileOutputStream(download)) {
+                byte[] buffer = new byte[16384];
+                int received = 0;
+                while (expected < 0 || received < expected) {
+                    int limit = expected < 0 ? buffer.length : Math.min(buffer.length, expected - received);
+                    int count = input.read(buffer, 0, limit);
+                    if (count < 0) break;
+                    output.write(buffer, 0, count);
+                    received += count;
+                }
+                if (expected >= 0 && received != expected) throw new EOFException("Incomplete EPG");
+                return received;
+            }
+        } finally {
+            request.disconnect(connection);
         }
     }
 
@@ -74,20 +134,19 @@ final class GuideStore {
             URI source = URI.create(input.readUTF());
             if (!playlist.guideUrls.contains(source)) return null;
             Epg guide = indexed ? readSnapshot(input) : Epg.parse(input, playlist.channels);
-            return guide.matches(playlist.channels) ? new Cached(guide, age) : null;
+            return guide.matches(playlist.channels) ? new Cached(source, guide) : null;
         } catch (IOException | IllegalArgumentException | XmlPullParserException ignored) {
             return null;
         }
     }
 
-    void save(URI source, Epg guide, Playlist playlist) {
+    private void save(URI source, Epg guide, Playlist playlist) throws IOException {
         FileOutputStream output = null;
         try {
             List<Playlist.Channel> matched = new ArrayList<>();
             for (Playlist.Channel channel : playlist.channels) {
                 if (!guide.forChannel(channel).isEmpty()) matched.add(channel);
             }
-            if (matched.isEmpty()) return;
             output = cache.startWrite();
             DataOutputStream data = new DataOutputStream(new BufferedOutputStream(output));
             data.writeUTF(source.toASCIIString());
@@ -102,10 +161,12 @@ final class GuideStore {
                     data.writeUTF(entry.title);
                 }
             }
+            if (data.size() > CACHE_LIMIT) throw new IOException("EPG index exceeds cache size limit");
             data.flush();
             cache.finishWrite(output);
-        } catch (IOException ignored) {
+        } catch (IOException failure) {
             if (output != null) cache.failWrite(output);
+            throw failure;
         }
     }
 
@@ -125,12 +186,12 @@ final class GuideStore {
     }
 
     static final class Cached {
+        final URI source;
         final Epg epg;
-        final long age;
 
-        Cached(Epg epg, long age) {
+        Cached(URI source, Epg epg) {
+            this.source = source;
             this.epg = epg;
-            this.age = age;
         }
     }
 }

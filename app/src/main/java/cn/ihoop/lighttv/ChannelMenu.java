@@ -207,13 +207,17 @@ final class ChannelMenu extends LinearLayout {
 
     private void updateNotice() {
         boolean empty = programmeRows.getCount() == 0;
-        boolean note = guideStatus == R.string.guide_other_date || (guideStatus != 0 && empty);
+        int status = guideStatus;
+        if (empty && status == 0 && highlighted != null && epg.hasProgrammes()) {
+            status = R.string.guide_channel_empty;
+        }
+        boolean note = status == R.string.guide_other_date || (status != 0 && empty);
         notice.setVisibility(note ? VISIBLE : GONE);
         if (!note) return;
         if (guideStatus == R.string.guide_no_match && !guideSample.isEmpty()) {
             notice.setText(getContext().getString(R.string.guide_no_match_sample, guideSample));
         } else {
-            notice.setText(guideStatus);
+            notice.setText(status);
         }
     }
 

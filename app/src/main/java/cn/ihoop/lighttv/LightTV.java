@@ -43,6 +43,7 @@ public final class LightTV extends Activity {
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final GuideStore.Listener guideListener = guide -> main.post(() -> onGuideSaved(guide));
     private SharedPreferences preferences;
     private URI serverAddress;
     private Playlist playlist;
@@ -50,6 +51,7 @@ public final class LightTV extends Activity {
     private Playlist.Channel playingChannel;
     private PlaylistStore playlistStore;
     private GuideStore guideStore;
+    private GuideStore.Cached pendingGuide;
     private boolean usingCachedPlaylist;
     private boolean initialPlayback;
     private FrameLayout video;
@@ -113,6 +115,7 @@ public final class LightTV extends Activity {
     protected void onStart() {
         super.onStart();
         initialPlayback = true;
+        GuideStore.observe(guideListener);
         PlaylistStore.cancelStandbyRefresh();
         startupAt = SystemClock.elapsedRealtime();
         if (serverAddress != null) loadChannels(serverAddress, LoadMode.RESTORE);
@@ -135,6 +138,8 @@ public final class LightTV extends Activity {
 
     @Override
     protected void onStop() {
+        GuideStore.stopObserving(guideListener);
+        pendingGuide = null;
         cancelServerWork();
         if (serverDialog != null) serverDialog.dismiss();
         closeMenu();
@@ -319,21 +324,36 @@ public final class LightTV extends Activity {
         usingCachedPlaylist = cached;
         if (playback != null) logStartup(cached ? "playlist cached" : "playlist downloaded");
         playlist = loaded;
-        if (guide == null) {
-            menu.setEpg(Epg.EMPTY, 0, loaded.guideUrls.isEmpty()
-                    ? R.string.no_guide_source : R.string.guide_after_playback);
-        } else {
-            long now = System.currentTimeMillis();
-            long anchor = guide.epg.timelineAnchor(loaded.channels, now);
-            menu.setEpg(guide.epg, anchor == now ? 0 : anchor,
-                    anchor == now ? 0 : R.string.guide_other_date);
-        }
+        if (pendingGuide != null && loaded.guideUrls.contains(pendingGuide.source)) guide = pendingGuide;
+        pendingGuide = null;
+        updateGuide(loaded, guide);
         channels = loaded.channels;
         menu.setChannels(channels);
         playingChannel = null;
         String last = preferences.getString("channel", "");
         selectChannel(Math.max(0, loaded.indexOf(last)));
         if (menu.getVisibility() == View.VISIBLE) openGuide();
+    }
+
+    private void onGuideSaved(GuideStore.Cached guide) {
+        if (playback == null || isFinishing()) return;
+        if (loading) {
+            pendingGuide = guide;
+        } else if (playlist != null && playlist.guideUrls.contains(guide.source)) {
+            updateGuide(playlist, guide);
+        }
+    }
+
+    private void updateGuide(Playlist selected, GuideStore.Cached guide) {
+        if (guide == null) {
+            menu.setEpg(Epg.EMPTY, 0, selected.guideUrls.isEmpty()
+                    ? R.string.no_guide_source : R.string.guide_after_playback);
+        } else {
+            long now = System.currentTimeMillis();
+            long anchor = guide.epg.timelineAnchor(selected.channels, now);
+            menu.setEpg(guide.epg, anchor == now ? 0 : anchor,
+                    anchor == now ? 0 : R.string.guide_other_date);
+        }
     }
 
     private void logStartup(String stage) {
