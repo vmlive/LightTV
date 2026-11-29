@@ -44,6 +44,7 @@ public final class LightTV extends Activity {
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final GuideStore.Listener guideListener = guide -> main.post(() -> onGuideSaved(guide));
+    private final SourceRecovery sourceRecovery = new SourceRecovery();
     private SharedPreferences preferences;
     private URI serverAddress;
     private Playlist playlist;
@@ -52,7 +53,6 @@ public final class LightTV extends Activity {
     private PlaylistStore playlistStore;
     private GuideStore guideStore;
     private GuideStore.Cached pendingGuide;
-    private boolean usingCachedPlaylist;
     private boolean initialPlayback;
     private FrameLayout video;
     private ChannelMenu menu;
@@ -67,7 +67,6 @@ public final class LightTV extends Activity {
     private long startupAt;
     private int channelIndex;
     private int sourceIndex;
-    private int alternatives;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -125,6 +124,8 @@ public final class LightTV extends Activity {
                 if (initialPlayback) logStartup("first playing frame");
                 initialPlayback = false;
                 playingChannel = channels.get(channelIndex);
+                sourceRecovery.playing();
+                needsServer = false;
                 status.setVisibility(View.GONE);
             }
 
@@ -193,6 +194,8 @@ public final class LightTV extends Activity {
     }
 
     private void loadChannels(URI address, LoadMode mode) {
+        String channelToRestore = mode == LoadMode.RELOAD ? channels.get(channelIndex).key
+                : preferences.getString("channel", "");
         cancelServerWork();
         loading = true;
         needsServer = false;
@@ -225,7 +228,7 @@ public final class LightTV extends Activity {
                     if (mode == LoadMode.MANUAL || mode == LoadMode.DISCOVERED) {
                         preferences.edit().putString(SERVER_KEY, address.toASCIIString()).apply();
                     }
-                    applyChannels(loaded, cached != null, guide);
+                    applyChannels(loaded, cached != null, guide, channelToRestore, mode);
                 });
             } catch (PlaylistStore.AuthenticationRequired missingToken) {
                 main.post(() -> onServerLoadFailure(request, address, mode, R.string.server_token_required));
@@ -238,7 +241,7 @@ public final class LightTV extends Activity {
     private void onServerLoadFailure(PlaylistStore.Request request, URI address, LoadMode mode, int message) {
         if (loadRequest != request) return;
         cancelServerWork();
-        if (message != R.string.server_token_required && (mode == LoadMode.RESTORE || mode == LoadMode.RELOAD)) {
+        if (message != R.string.server_token_required && mode == LoadMode.RESTORE) {
             discoverServer();
         } else {
             showServerInput(address, message);
@@ -262,6 +265,7 @@ public final class LightTV extends Activity {
 
     private void showServerInput(URI suggested, int message) {
         if (isFinishing() || playback == null) return;
+        closeMenu();
         needsServer = true;
         LinearLayout fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
@@ -320,8 +324,8 @@ public final class LightTV extends Activity {
         dialog.show();
     }
 
-    private void applyChannels(Playlist loaded, boolean cached, GuideStore.Cached guide) {
-        usingCachedPlaylist = cached;
+    private void applyChannels(Playlist loaded, boolean cached, GuideStore.Cached guide,
+            String channelToRestore, LoadMode mode) {
         if (playback != null) logStartup(cached ? "playlist cached" : "playlist downloaded");
         playlist = loaded;
         if (pendingGuide != null && loaded.guideUrls.contains(pendingGuide.source)) guide = pendingGuide;
@@ -330,8 +334,9 @@ public final class LightTV extends Activity {
         channels = loaded.channels;
         menu.setChannels(channels);
         playingChannel = null;
-        String last = preferences.getString("channel", "");
-        selectChannel(Math.max(0, loaded.indexOf(last)));
+        int index = Math.max(0, loaded.indexOf(channelToRestore));
+        sourceRecovery.playlistLoaded(cached, mode == LoadMode.RELOAD ? channels.get(index).key : null);
+        selectChannel(index);
         if (menu.getVisibility() == View.VISIBLE) openGuide();
     }
 
@@ -367,7 +372,8 @@ public final class LightTV extends Activity {
     }
 
     private void playSelectedSource() {
-        alternatives = channels.get(channelIndex).sources.size() - 1;
+        needsServer = false;
+        sourceRecovery.tune(channels.get(channelIndex).sources.size());
         tune();
     }
 
@@ -379,18 +385,25 @@ public final class LightTV extends Activity {
     }
 
     private void tryNextSource(int message) {
-        if (loading) return;
-        if (alternatives > 0) {
-            alternatives--;
-            moveSource(1);
-            tune();
-        } else {
-            if (usingCachedPlaylist && initialPlayback) {
-                usingCachedPlaylist = false;
+        if (loading || channels.isEmpty()) return;
+        switch (sourceRecovery.failed(channels.get(channelIndex).key, message == R.string.decoder_error)) {
+            case NEXT_SOURCE:
+                moveSource(1);
+                tune();
+                break;
+            case RELOAD_PLAYLIST:
                 loadChannels(serverAddress, LoadMode.RELOAD);
-                return;
-            }
-            showStatus(message);
+                break;
+            case OPEN_SERVER_INPUT:
+                showServerInput(serverAddress, R.string.server_streams_unavailable);
+                break;
+            case SHOW_DECODER_ERROR:
+                showStatus(R.string.decoder_error);
+                break;
+            case SHOW_STREAM_ERROR:
+                needsServer = true;
+                showStatus(message);
+                break;
         }
     }
 

@@ -21,11 +21,12 @@
     <string name="server_choose">选择直播服务器</string>
     <string name="server_discovery_failed">未在局域网找到 LightTV 服务器，请输入地址。</string>
     <string name="server_unavailable">无法读取频道列表，请检查地址、端口和网络。</string>
+    <string name="server_streams_unavailable">刷新频道列表后，当前频道的线路仍无法播放。可输入新的 M3U 地址或重新搜索。也可以按返回继续换台。</string>
     <string name="server_token_required">服务器拒绝访问。请检查访问令牌。</string>
     <string name="server_invalid_address">请输入 IP、主机名或有效的 HTTP / HTTPS 地址。</string>
-    <string name="stream_error">当前频道无法播放 · 按上下键换台或按确认打开列表</string>
+    <string name="stream_error">当前频道无法播放 · 按上下键换台或按确认更换 M3U</string>
     <string name="decoder_error">电视无法解码此视频 · 可尝试高清线路</string>
-    <string name="stream_network_error">直播连接超时或中断 · 请检查网络</string>
-    <string name="first_frame_timeout">等待视频首帧超时 · 请检查网络或尝试高清线路</string>
+    <string name="stream_network_error">直播连接超时或中断 · 按上下键换台或按确认更换 M3U</string>
+    <string name="first_frame_timeout">等待视频首帧超时 · 按上下键换台或按确认更换 M3U</string>
     <string name="guide_no_match_sample">节目单频道未匹配 · 源中示例：%1$s</string>
 </resources>
