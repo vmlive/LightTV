@@ -19,6 +19,7 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
@@ -26,7 +27,11 @@ import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioRendererEventListener;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
@@ -100,7 +105,7 @@ final class LivePlayback implements Player.Listener {
     private String videoDecoder;
     private Format videoFormat;
     private volatile DecoderRetry decoderRetry;
-    private final AnalyticsListener videoEvents = new AnalyticsListener() {
+    private final AnalyticsListener playbackEvents = new AnalyticsListener() {
         @Override
         public void onVideoDecoderInitialized(EventTime event, String decoderName,
                 long initializedAt, long initializationDuration) {
@@ -128,6 +133,47 @@ final class LivePlayback implements Player.Listener {
                 Log.d("LightTV", "dropped video frames=" + count + " over " + elapsedMs
                         + " ms, " + sinceFirst + " ms after first frame");
             }
+        }
+
+        @Override
+        public void onTracksChanged(EventTime event, Tracks tracks) {
+            if (!isCurrent(event) || tracks.getGroups().isEmpty() || tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) return;
+            StringBuilder audio = new StringBuilder();
+            for (Tracks.Group group : tracks.getGroups()) {
+                if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+                for (int i = 0; i < group.length; i++) {
+                    if (audio.length() > 0) audio.append(", ");
+                    audio.append(group.getTrackFormat(i).sampleMimeType);
+                }
+            }
+            Log.w("LightTV", audio.length() == 0 ? "stream has no audio track" : "no audio track selected: " + audio);
+        }
+
+        @Override
+        public void onAudioInputFormatChanged(EventTime event, Format format, DecoderReuseEvaluation evaluation) {
+            if (isCurrent(event)) {
+                Log.d("LightTV", "audio format " + format.sampleMimeType + " " + format.channelCount
+                        + "ch " + format.sampleRate + " Hz");
+            }
+        }
+
+        @Override
+        public void onAudioDecoderInitialized(EventTime event, String decoderName,
+                long initializedAt, long initializationDuration) {
+            if (isCurrent(event)) Log.d("LightTV", "audio decoder " + decoderName);
+        }
+
+        @Override
+        public void onAudioTrackInitialized(EventTime event, AudioSink.AudioTrackConfig config) {
+            if (isCurrent(event)) {
+                Log.d("LightTV", "audio output encoding=" + config.encoding + ", sampleRate="
+                        + config.sampleRate + ", channelMask=" + config.channelConfig);
+            }
+        }
+
+        @Override
+        public void onAudioSinkError(EventTime event, Exception error) {
+            if (isCurrent(event)) Log.w("LightTV", "audio output failed: " + error.getClass().getSimpleName());
         }
 
         @Override
@@ -163,10 +209,21 @@ final class LivePlayback implements Player.Listener {
         });
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(screen.getContext()) {
+            @Override
+            protected void buildAudioRenderers(Context context, int extensionRendererMode,
+                    MediaCodecSelector selector, boolean enableFallback, AudioSink sink, Handler eventHandler,
+                    AudioRendererEventListener listener, ArrayList<Renderer> out) {
+                // Prefer PCM decoding for MP2 even on TVs that advertise a broken MPEG audio decoder.
+                out.add(new Mp2AudioRenderer(eventHandler, listener, new DefaultAudioSink.Builder(context).build()));
+                super.buildAudioRenderers(context, extensionRendererMode, selector, enableFallback, sink,
+                        eventHandler, listener, out);
+            }
+        };
         DefaultPreloadManager.Builder builder = new DefaultPreloadManager.Builder(screen.getContext(),
                 index -> new DefaultPreloadManager.Status(
                         DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, PRELOAD_DURATION_MS))
-                .setRenderersFactory(new DefaultRenderersFactory(screen.getContext())
+                .setRenderersFactory(renderers
                         .setEnableDecoderFallback(true)
                         .setMediaCodecSelector(this::getDecoderInfos))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(network, extractors))
@@ -194,7 +251,7 @@ final class LivePlayback implements Player.Listener {
         screen.addView(view);
         view.setPlayer(player);
         player.addListener(this);
-        player.addAnalyticsListener(videoEvents);
+        player.addAnalyticsListener(playbackEvents);
         displays = (DisplayManager) screen.getContext().getSystemService(Context.DISPLAY_SERVICE);
         if (displays != null) displays.registerDisplayListener(displayEvents, main);
     }
@@ -402,7 +459,7 @@ final class LivePlayback implements Player.Listener {
     void release() {
         if (displays != null) displays.unregisterDisplayListener(displayEvents);
         screen.removeCallbacks(firstFrameTimeout);
-        player.removeAnalyticsListener(videoEvents);
+        player.removeAnalyticsListener(playbackEvents);
         player.removeListener(this);
         view.setPlayer(null);
         cancelPending();

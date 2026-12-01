@@ -57,6 +57,10 @@ EPG 依次尝试 M3U 文件头的 `x-tvg-url`、`url-tvg`，以及 rtp2httpd 的
 
 4K 黑屏可能由吞吐不足、编码格式或电视的硬件解码能力引起。播放器会尝试播放实际选中的视频轨道。基于播放器返回的错误，应用会分别提示解码失败、网络失败或等待首帧超时，并尝试频道提供的备用线路。如果 4K 播放中发生解码失败，电视上有其他声明支持该视频格式的硬件解码器时，播放器会自动换一个解码器重试一次。Android 日志的 `LightTV` 项会记录解码器名、格式和错误代码。
 
+## 音频兼容
+
+MPEG Audio Layer II（MP2）音轨使用 JLayer 软件解码，并以 16 位 PCM 输出，供缺少兼容 MP2 解码器的电视播放。AAC、AC-3 等音轨使用 Media3 的系统播放路径。Android 日志 `LightTV` 记录音轨格式、解码器、输出格式和音频设备错误。JLayer 的源代码和许可信息见 [jlayer.txt](app/src/main/assets/licenses/jlayer.txt)。
+
 ## 构建与验证
 
 需要 JDK 17 或 21、Android SDK Platform 35 和 Build-Tools 35.0.0。首次构建需要联网下载 Gradle 和依赖。在 Bash 中从仓库根目录运行以下命令，生成默认通过局域网发现服务器的 APK。
